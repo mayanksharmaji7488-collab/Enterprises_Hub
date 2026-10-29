@@ -1,0 +1,208 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --app-bg: #0f172a;
+  --surface-950: #020617;
+  --surface-900: #0f172a;
+  --surface-800: #1e293b;
+  --surface-700: #334155;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-tertiary: #64748b;
+  --border-color: #334155;
+  --input-bg: #0f172a;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgb(37 99 235 / 16%);
+  --accent-border: rgb(37 99 235 / 48%);
+  --accent-text: #60a5fa;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-height: 100vh;
+  font-family: "Inter", sans-serif;
+  background: var(--app-bg);
+  color: var(--text-primary);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --app-bg: #f8fafc;
+  --surface-950: #ffffff;
+  --surface-900: #f8fafc;
+  --surface-800: #f1f5f9;
+  --surface-700: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-tertiary: #64748b;
+  --border-color: #cbd5e1;
+  --input-bg: #ffffff;
+  --accent-text: var(--accent);
+}
+
+/* Accent palettes. */
+html[data-accent="zinc"] {
+  --accent: #71717a;
+  --accent-hover: #52525b;
+  --accent-soft: rgb(113 113 122 / 17%);
+  --accent-border: rgb(113 113 122 / 48%);
+  --accent-text: #d4d4d8;
+}
+
+html[data-accent="rose"] {
+  --accent: #f43f5e;
+  --accent-hover: #e11d48;
+  --accent-soft: rgb(244 63 94 / 16%);
+  --accent-border: rgb(244 63 94 / 48%);
+  --accent-text: #fda4af;
+}
+
+html[data-accent="blue"] {
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgb(37 99 235 / 16%);
+  --accent-border: rgb(37 99 235 / 48%);
+  --accent-text: #60a5fa;
+}
+
+html[data-accent="green"] {
+  --accent: #16a34a;
+  --accent-hover: #15803d;
+  --accent-soft: rgb(22 163 74 / 16%);
+  --accent-border: rgb(22 163 74 / 48%);
+  --accent-text: #86efac;
+}
+
+html[data-accent="orange"] {
+  --accent: #f97316;
+  --accent-hover: #ea580c;
+  --accent-soft: rgb(249 115 22 / 16%);
+  --accent-border: rgb(249 115 22 / 48%);
+  --accent-text: #fdba74;
+}
+
+/* Keep accent text readable on light surfaces. */
+html[data-theme="light"][data-accent] {
+  --accent-text: var(--accent);
+}
+
+/*
+ * The existing pages use Tailwind slate surfaces and white/slate text directly.
+ * Map those existing utilities onto theme tokens instead of rewriting every page.
+ */
+html[data-theme="light"] [class~="bg-slate-950"] { background-color: var(--surface-950); }
+html[data-theme="light"] [class~="bg-slate-900"] { background-color: var(--surface-900); }
+html[data-theme="light"] [class~="bg-slate-900/50"] { background-color: rgb(248 250 252 / 88%); }
+html[data-theme="light"] [class~="bg-slate-900/60"] { background-color: rgb(241 245 249 / 90%); }
+html[data-theme="light"] [class~="bg-slate-900/80"] { background-color: rgb(248 250 252 / 95%); }
+html[data-theme="light"] [class~="bg-slate-800"] { background-color: var(--surface-800); }
+html[data-theme="light"] [class~="bg-slate-800/50"] { background-color: rgb(241 245 249 / 86%); }
+html[data-theme="light"] [class~="bg-slate-800/60"] { background-color: rgb(241 245 249 / 92%); }
+html[data-theme="light"] [class~="bg-slate-700"] { background-color: var(--surface-700); }
+html[data-theme="light"] [class~="bg-slate-700/50"] { background-color: rgb(226 232 240 / 75%); }
+html[data-theme="light"] [class~="bg-slate-600"] { background-color: #cbd5e1; }
+
+html[data-theme="light"] [class~="text-white"],
+html[data-theme="light"] [class~="text-slate-100"],
+html[data-theme="light"] [class~="text-slate-200"],
+html[data-theme="light"] [class~="text-slate-300"] { color: var(--text-primary); }
+html[data-theme="light"] [class~="text-slate-400"] { color: var(--text-secondary); }
+html[data-theme="light"] [class~="text-slate-500"],
+html[data-theme="light"] [class~="text-slate-600"] { color: var(--text-tertiary); }
+html[data-theme="light"] [class~="border-slate-800"],
+html[data-theme="light"] [class~="border-slate-700"],
+html[data-theme="light"] [class~="border-slate-600"],
+html[data-theme="light"] [class~="border-slate-500"] { border-color: var(--border-color); }
+html[data-theme="light"] [class~="hover:bg-slate-800"]:hover,
+html[data-theme="light"] [class~="hover:bg-slate-700"]:hover { background-color: #e2e8f0; }
+html[data-theme="light"] [class~="hover:text-white"]:hover { color: var(--text-primary); }
+html[data-theme="light"] [class~="placeholder:text-slate-500"]::placeholder { color: var(--text-tertiary); }
+
+/* Accent utilities already used for primary actions, links and active navigation. */
+[class~="bg-blue-600"],
+[class~="bg-indigo-600"] { background-color: var(--accent); }
+[class~="hover:bg-blue-700"]:hover,
+[class~="hover:bg-indigo-500"]:hover { background-color: var(--accent-hover); }
+[class~="bg-blue-600/15"],
+[class~="bg-blue-500/10"],
+[class~="bg-indigo-500/10"],
+[class~="bg-indigo-600/20"] { background-color: var(--accent-soft); }
+[class~="text-blue-400"],
+[class~="text-blue-300"],
+[class~="text-indigo-300"],
+[class~="text-indigo-400"] { color: var(--accent-text); }
+[class~="border-indigo-500"],
+[class~="border-blue-500/20"],
+[class~="border-blue-900/40"] { border-color: var(--accent-border); }
+[class~="hover:border-indigo-500"]:hover { border-color: var(--accent); }
+[class~="focus:border-indigo-500"]:focus { border-color: var(--accent); }
+
+/* Preserve white foregrounds on saturated semantic/action backgrounds in Light mode. */
+html[data-theme="light"] [class~="text-white"][class*="bg-blue-"] ,
+html[data-theme="light"] [class~="text-white"][class*="bg-indigo-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-red-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-rose-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-emerald-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-green-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-amber-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-orange-"],
+html[data-theme="light"] [class~="text-white"][class*="bg-violet-"] {
+  color: #ffffff;
+}
+
+/* Appearance settings controls. */
+.eh-theme-panel {
+  background-color: var(--surface-800);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.eh-theme-choice,
+.eh-accent-choice {
+  border-color: var(--border-color);
+  background-color: var(--surface-900);
+  color: var(--text-primary);
+}
+
+.eh-theme-choice:hover,
+.eh-accent-choice:hover {
+  border-color: var(--accent);
+}
+
+.eh-theme-choice.is-active {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.eh-accent-choice.is-active {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

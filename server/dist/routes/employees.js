@@ -1,0 +1,18 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const employeeController_1 = require("../controllers/employeeController");
+const auth_1 = require("../middleware/auth");
+const authorizeRole_1 = require("../middleware/authorizeRole");
+const router = (0, express_1.Router)();
+router.use(auth_1.authenticateToken);
+router.get("/", (0, authorizeRole_1.authorizeRole)("Admin", "Manager"), employeeController_1.listEmployees);
+router.get("/departments", (0, authorizeRole_1.authorizeRole)("Admin", "Manager"), employeeController_1.listDepartments);
+router.post("/departments", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.addDepartment);
+router.get("/:id", (0, authorizeRole_1.authorizeRole)("Admin", "Manager"), employeeController_1.getEmployee);
+router.post("/", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.addEmployee);
+router.put("/:id", (0, authorizeRole_1.authorizeRole)("Admin", "Manager"), employeeController_1.editEmployee);
+router.delete("/:id", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.removeEmployee);
+router.post("/:id/accounts", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.createExistingEmployeeAccount);
+router.post("/:id/create-account", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.createExistingEmployeeAccount);
+exports.default = router;
