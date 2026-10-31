@@ -39,7 +39,6 @@ export const authorizePayrollManagement = async (
     if (
       user &&
       (user.role === "Admin" ||
-        user.role === "Finance/Sales" ||
         ((user.role === "Manager" || user.role === "Employee") &&
           isFinanceDepartment(user.department)))
     ) {
@@ -63,7 +62,9 @@ export const authorizeOwnFinancePayroll = async (
   try {
     const user = await getPayrollUser(req);
 
-    if (user?.role === "Employee" && isFinanceDepartment(user.department)) {
+    // A personal payroll request is always scoped by the authenticated user
+    // in the controller; it never accepts an employee id from the client.
+    if (user?.role === "Employee" || user?.role === "Manager") {
       return next();
     }
 
@@ -86,7 +87,6 @@ export const authorizePayrollWrite = async (
 
     if (
       user?.role === "Admin" ||
-      user?.role === "Finance/Sales" ||
       ((user?.role === "Manager" || user?.role === "Employee") &&
         isFinanceDepartment(user.department))
     ) {

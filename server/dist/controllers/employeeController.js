@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.removeEmployee = exports.editEmployee = exports.createExistingEmployeeAccount = exports.addEmployee = exports.getEmployee = exports.addDepartment = exports.listDepartments = exports.listEmployees = void 0;
+exports.removeEmployee = exports.changeEmployeeRole = exports.editEmployee = exports.createExistingEmployeeAccount = exports.addEmployee = exports.getEmployee = exports.addDepartment = exports.listDepartments = exports.listEmployees = void 0;
 const bcrypt_1 = __importDefault(require("bcrypt"));
 const employeeModel_1 = require("../models/employeeModel");
 const requiredFields = [
@@ -379,6 +379,56 @@ const editEmployee = async (req, res) => {
     }
 };
 exports.editEmployee = editEmployee;
+const changeEmployeeRole = async (req, res) => {
+    const employeeId = getEmployeeId(req.params.id);
+    const role = req.body.role;
+    if (!employeeId) {
+        return res.status(400).json({ success: false, message: "Invalid employee id" });
+    }
+    if (role !== "Employee" && role !== "Manager") {
+        return res.status(400).json({
+            success: false,
+            message: "Role must be Employee or Manager",
+        });
+    }
+    try {
+        const current = await (0, employeeModel_1.getEmployeeById)(employeeId);
+        const employee = current.rows[0];
+        if (!employee) {
+            return res.status(404).json({ success: false, message: "Employee not found" });
+        }
+        if (employee.user_id === req.user?.userId) {
+            return res.status(403).json({
+                success: false,
+                message: "You cannot change your own role.",
+            });
+        }
+        const result = await (0, employeeModel_1.updateEmployeeAccountRole)(employeeId, role);
+        return res.json({
+            success: true,
+            message: "Employee account role updated successfully. The employee must sign in again.",
+            employee: result.rows[0],
+        });
+    }
+    catch (error) {
+        if (error instanceof Error) {
+            const messages = {
+                EMPLOYEE_NOT_FOUND: { status: 404, message: "Employee not found" },
+                EMPLOYEE_ACCOUNT_NOT_LINKED: {
+                    status: 409,
+                    message: "This employee does not have a linked login account",
+                },
+                ROLE_NOT_FOUND: { status: 400, message: "The selected role does not exist" },
+            };
+            const known = messages[error.message];
+            if (known) {
+                return res.status(known.status).json({ success: false, message: known.message });
+            }
+        }
+        return handleDatabaseError(error, res);
+    }
+};
+exports.changeEmployeeRole = changeEmployeeRole;
 const removeEmployee = async (req, res) => {
     const employeeId = getEmployeeId(req.params.id);
     if (!employeeId) {

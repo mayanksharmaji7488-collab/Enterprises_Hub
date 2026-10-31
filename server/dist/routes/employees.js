@@ -12,6 +12,7 @@ router.post("/departments", (0, authorizeRole_1.authorizeRole)("Admin"), employe
 router.get("/:id", (0, authorizeRole_1.authorizeRole)("Admin", "Manager"), employeeController_1.getEmployee);
 router.post("/", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.addEmployee);
 router.put("/:id", (0, authorizeRole_1.authorizeRole)("Admin", "Manager"), employeeController_1.editEmployee);
+router.patch("/:id/role", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.changeEmployeeRole);
 router.delete("/:id", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.removeEmployee);
 router.post("/:id/accounts", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.createExistingEmployeeAccount);
 router.post("/:id/create-account", (0, authorizeRole_1.authorizeRole)("Admin"), employeeController_1.createExistingEmployeeAccount);

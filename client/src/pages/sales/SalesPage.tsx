@@ -2244,6 +2244,10 @@ const handleUpdateInvoiceItem = async (data: {
           customer_code: customer.customer_code,
           name: customer.name,
           status: customer.status,
+          email: customer.email,
+          phone: customer.phone,
+          billing_address: customer.billing_address,
+          tax_number: customer.tax_number,
         }))}
         submitting={invoiceFormSubmitting}
         error={invoiceFormError}
@@ -2263,6 +2267,9 @@ const handleUpdateInvoiceItem = async (data: {
         customerCode={customers.find(
           (customer) => customer.id === viewInvoice?.customer_id
         )?.customer_code}
+        customer={customers.find(
+          (customer) => customer.id === viewInvoice?.customer_id
+        )}
         invoiceItems={invoiceItems}
         invoiceItemsLoading={invoiceItemsLoading}
         invoiceItemError={invoiceItemError}

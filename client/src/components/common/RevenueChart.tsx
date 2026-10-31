@@ -23,8 +23,10 @@ function formatTooltip(value: number) {
 
 export default function RevenueChart({
   data,
+  valueLabel = "Revenue",
 }: {
   data: RevenueDataPoint[];
+  valueLabel?: string;
 }) {
   return (
     <div className="h-72 w-full">
@@ -95,9 +97,10 @@ export default function RevenueChart({
             labelStyle={{
               color: "#94a3b8",
             }}
-            formatter={(value) =>
-              formatTooltip(Number(value))
-            }
+            formatter={(value) => [
+              formatTooltip(Number(value)),
+              valueLabel,
+            ]}
           />
 
           <Area

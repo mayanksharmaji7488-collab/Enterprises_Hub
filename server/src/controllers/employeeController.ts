@@ -12,7 +12,9 @@ import {
   createDepartment,
   ProvisionedAccountRole,
   updateEmployee,
+  updateEmployeeAccountRole,
 } from "../models/employeeModel";
+import { AuthRequest } from "../middleware/auth";
 
 const requiredFields = [
   "employee_code",
@@ -478,6 +480,61 @@ export const editEmployee = async (req: Request, res: Response) => {
       employee: result.rows[0],
     });
   } catch (error) {
+    return handleDatabaseError(error, res);
+  }
+};
+
+export const changeEmployeeRole = async (req: AuthRequest, res: Response) => {
+  const employeeId = getEmployeeId(req.params.id);
+  const role = req.body.role;
+
+  if (!employeeId) {
+    return res.status(400).json({ success: false, message: "Invalid employee id" });
+  }
+
+  if (role !== "Employee" && role !== "Manager") {
+    return res.status(400).json({
+      success: false,
+      message: "Role must be Employee or Manager",
+    });
+  }
+
+  try {
+    const current = await getEmployeeById(employeeId);
+    const employee = current.rows[0] as { user_id: number | null } | undefined;
+
+    if (!employee) {
+      return res.status(404).json({ success: false, message: "Employee not found" });
+    }
+
+    if (employee.user_id === req.user?.userId) {
+      return res.status(403).json({
+        success: false,
+        message: "You cannot change your own role.",
+      });
+    }
+
+    const result = await updateEmployeeAccountRole(employeeId, role);
+    return res.json({
+      success: true,
+      message: "Employee account role updated successfully. The employee must sign in again.",
+      employee: result.rows[0],
+    });
+  } catch (error) {
+    if (error instanceof Error) {
+      const messages: Record<string, { status: number; message: string }> = {
+        EMPLOYEE_NOT_FOUND: { status: 404, message: "Employee not found" },
+        EMPLOYEE_ACCOUNT_NOT_LINKED: {
+          status: 409,
+          message: "This employee does not have a linked login account",
+        },
+        ROLE_NOT_FOUND: { status: 400, message: "The selected role does not exist" },
+      };
+      const known = messages[error.message];
+      if (known) {
+        return res.status(known.status).json({ success: false, message: known.message });
+      }
+    }
     return handleDatabaseError(error, res);
   }
 };

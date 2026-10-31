@@ -148,19 +148,36 @@ router.patch("/me", auth_1.authenticateToken, async (req, res) => {
                 message: "Name is required.",
             });
         }
+        const normalizedName = name.trim().replace(/\s+/g, " ");
+        const [firstName, ...lastNameParts] = normalizedName.split(" ");
+        const lastName = lastNameParts.join(" ");
+        // A linked employee profile is the source used by attendance, payroll,
+        // and employee management. Update it with the account profile in the
+        // same statement so every panel shows the same identity.
         const result = await db_1.default.query(`WITH updated_user AS (
            UPDATE users
            SET name = $1
            WHERE id = $2
-           RETURNING id, name, email, role_id
+           RETURNING id, name, email, role_id, must_change_password
+         ),
+         updated_employee AS (
+           UPDATE employees
+           SET first_name = $3,
+               last_name = $4,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = (SELECT id FROM updated_user)
+           RETURNING id
          )
          SELECT
            updated_user.id,
            updated_user.name,
            updated_user.email,
-           roles.name AS role
+           updated_user.must_change_password AS "mustChangePassword",
+           roles.name AS role,
+           employees.department
          FROM updated_user
-         JOIN roles ON roles.id = updated_user.role_id`, [name.trim(), userId]);
+         JOIN roles ON roles.id = updated_user.role_id
+         LEFT JOIN employees ON employees.user_id = updated_user.id`, [normalizedName, userId, firstName, lastName]);
         if (result.rows.length === 0) {
             return res.status(404).json({
                 success: false,

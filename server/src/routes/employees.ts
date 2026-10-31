@@ -3,6 +3,7 @@ import {
   addEmployee,
   addDepartment,
   createExistingEmployeeAccount,
+  changeEmployeeRole,
   editEmployee,
   getEmployee,
   listEmployees,
@@ -22,6 +23,7 @@ router.post("/departments", authorizeRole("Admin"), addDepartment);
 router.get("/:id", authorizeRole("Admin", "Manager"), getEmployee);
 router.post("/", authorizeRole("Admin"), addEmployee);
 router.put("/:id", authorizeRole("Admin", "Manager"), editEmployee);
+router.patch("/:id/role", authorizeRole("Admin"), changeEmployeeRole);
 router.delete("/:id", authorizeRole("Admin"), removeEmployee);
 router.post("/:id/accounts", authorizeRole("Admin"), createExistingEmployeeAccount);
 router.post("/:id/create-account", authorizeRole("Admin"), createExistingEmployeeAccount);

@@ -4,6 +4,7 @@ import {
   FileText,
   ReceiptIndianRupee,
   Users,
+  WalletCards,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -60,6 +61,23 @@ interface StoredUser {
   department?: string | null;
 }
 
+interface PersonalPayroll {
+  id: number;
+  payroll_month: string;
+  base_salary: number;
+  allowances: number;
+  deductions: number;
+  net_salary: number;
+  status: "Draft" | "Processed" | "Paid";
+  payment_date: string | null;
+}
+
+interface PayrollEmployee {
+  employee_code: string;
+  first_name: string;
+  last_name: string;
+}
+
 type BillingRange =
   | "1-day"
   | "7-days"
@@ -67,6 +85,8 @@ type BillingRange =
   | "3-months"
   | "6-months"
   | "12-months";
+
+type PayrollTrendView = "date" | "month";
 
 interface RevenueBucket extends RevenueDataPoint {
   key: string;
@@ -201,6 +221,79 @@ const parseInvoiceDate = (value: string): Date | null => {
   return date;
 };
 
+const parsePayrollPeriod = (value: string): Date | null => {
+  if (!value) {
+    return null;
+  }
+
+  // PostgreSQL DATE values can arrive as either YYYY-MM-DD or an ISO
+  // timestamp. Appending another time suffix to an ISO value caused the
+  // chart's "Invalid Date" label.
+  const datePart = /^\d{4}-\d{2}-\d{2}/.exec(value)?.[0]
+    || (/^\d{4}-\d{2}$/.test(value) ? `${value}-01` : "");
+
+  if (datePart) {
+    const [year, month, day] = datePart.split("-").map(Number);
+    const date = new Date(year, month - 1, day);
+
+    return date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day
+      ? date
+      : null;
+  }
+
+  const timestamp = new Date(value);
+  return Number.isNaN(timestamp.getTime()) ? null : timestamp;
+};
+
+const formatPayrollPeriod = (value: string, view: PayrollTrendView) => {
+  const period = parsePayrollPeriod(value);
+
+  if (!period) {
+    return "Period unavailable";
+  }
+
+  return period.toLocaleDateString("en-IN", view === "date"
+    ? { day: "numeric", month: "short", year: "numeric" }
+    : { month: "long", year: "numeric" });
+};
+
+const buildPayrollTrend = (
+  records: PersonalPayroll[],
+  view: PayrollTrendView,
+): RevenueDataPoint[] => {
+  const buckets = new Map<string, { date: Date; revenue: number }>();
+
+  records.forEach((record) => {
+    const period = parsePayrollPeriod(record.payroll_month);
+
+    if (!period) {
+      return;
+    }
+
+    const key = view === "date"
+      ? makeDateKey(period)
+      : `${period.getFullYear()}-${String(period.getMonth() + 1).padStart(2, "0")}`;
+    const existing = buckets.get(key);
+
+    buckets.set(key, {
+      date: existing?.date || period,
+      revenue: (existing?.revenue || 0) + (Number(record.net_salary) || 0),
+    });
+  });
+
+  return [...buckets.values()]
+    .sort((first, second) => first.date.getTime() - second.date.getTime())
+    .map(({ date, revenue }) => ({
+      month: formatPayrollPeriod(
+        makeDateKey(date),
+        view,
+      ),
+      revenue,
+    }));
+};
+
 const buildRevenueData = (
   invoices: Invoice[],
   range: BillingRange,
@@ -318,8 +411,134 @@ const buildRevenueData = (
 export default function DashboardPage() {
   const user = getStoredUser();
 
-  // Keep the same dashboard layout for every role.
-  return <BusinessDashboard user={user} />;
+  return user.role === "Admin" ? (
+    <BusinessDashboard user={user} />
+  ) : (
+    <PersonalPayrollDashboard user={user} />
+  );
+}
+
+const getGreeting = () => {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
+};
+
+function PersonalPayrollDashboard({ user }: { user: StoredUser }) {
+  const [employee, setEmployee] = useState<PayrollEmployee | null>(null);
+  const [payroll, setPayroll] = useState<PersonalPayroll[]>([]);
+  const [trendView, setTrendView] = useState<PayrollTrendView>("month");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const loadPayroll = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const data = await fetchJson<{
+        employee: PayrollEmployee;
+        payroll: PersonalPayroll[];
+      }>("/payroll/me");
+      setEmployee(data.employee);
+      setPayroll(data.payroll || []);
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : "Unable to load your payroll information.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadPayroll();
+  }, []);
+
+  const orderedPayroll = useMemo(
+    () => [...payroll].sort((first, second) =>
+      first.payroll_month.localeCompare(second.payroll_month),
+    ),
+    [payroll],
+  );
+  const latest = orderedPayroll.at(-1);
+  const prior = orderedPayroll.at(-2);
+  const monthDifference = latest && prior
+    ? Number(latest.net_salary) - Number(prior.net_salary)
+    : null;
+  const trend = useMemo(
+    () => buildPayrollTrend(orderedPayroll, trendView),
+    [orderedPayroll, trendView],
+  );
+  const employeeName = `${employee?.first_name || ""} ${employee?.last_name || ""}`.trim();
+  const greetingName = employeeName || user.name || "there";
+
+  return (
+    <DashboardLayout>
+      <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-sm text-slate-500">{formatDate(new Date().toISOString())}</p>
+          <h1 className="mt-1 text-3xl font-bold">{getGreeting()}, {greetingName}</h1>
+          <p className="mt-2 text-slate-400">Here is your personal payroll overview.</p>
+        </div>
+        <button type="button" onClick={() => void loadPayroll()} disabled={loading} className="rounded-xl border border-slate-700 px-4 py-2.5 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">
+          {loading ? "Refreshing..." : "Refresh"}
+        </button>
+      </div>
+
+      {error && <div className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-red-500/20 bg-red-500/10 p-4"><p className="text-sm text-red-400">{error}</p><button type="button" onClick={() => void loadPayroll()} className="rounded-lg border border-red-500/30 px-4 py-2 text-sm text-red-300">Retry</button></div>}
+
+      {loading ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-950 p-8 text-sm text-slate-500">Loading your payroll information...</div>
+      ) : !latest ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-950 p-8 text-sm text-slate-400">No payroll records are available for your account yet.</div>
+      ) : (
+        <>
+          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+            <PayrollStat title="Latest Net Salary" value={formatCurrency(latest.net_salary)} detail={formatPayrollPeriod(latest.payroll_month, "month")} icon={WalletCards} tone="text-amber-400" />
+            <PayrollStat title="Basic Salary" value={formatCurrency(latest.base_salary)} detail={`${employee?.employee_code || "Employee code unavailable"}`} icon={ReceiptIndianRupee} tone="text-blue-400" />
+            <PayrollStat title="Allowances" value={formatCurrency(latest.allowances)} detail={`Deductions: ${formatCurrency(latest.deductions)}`} icon={CircleDollarSign} tone="text-emerald-400" />
+            <PayrollStat title="Payment Status" value={latest.status} detail={latest.payment_date ? `Paid ${formatDate(latest.payment_date)}` : "Payment date not available"} icon={FileText} tone="text-violet-400" />
+          </div>
+
+          <div className="mt-6 grid gap-6 xl:grid-cols-3">
+            <div className="rounded-2xl border border-slate-800 bg-slate-950 p-6 xl:col-span-2">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <h2 className="font-semibold">{trendView === "date" ? "Date-wise payroll trend" : "Month-wise payroll trend"}</h2>
+                  <p className="mt-1 text-sm text-slate-500">Your net salary grouped by {trendView === "date" ? "payroll date" : "payroll month"}.</p>
+                </div>
+                <select value={trendView} onChange={(event) => setTrendView(event.target.value as PayrollTrendView)} className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-300 outline-none focus:border-blue-500" aria-label="Payroll trend format">
+                  <option value="date">Date-wise</option>
+                  <option value="month">Month-wise</option>
+                </select>
+              </div>
+              <div className="mt-8">{trend.length ? <RevenueChart data={trend} valueLabel="Net salary" /> : <p className="py-20 text-center text-sm text-slate-500">No valid payroll periods are available for this trend.</p>}</div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-950 p-6">
+              <h2 className="font-semibold">Latest payroll</h2>
+              <dl className="mt-5 space-y-4 text-sm">
+                <PayrollDetail label="Employee" value={greetingName} />
+                <PayrollDetail label="Period" value={formatPayrollPeriod(latest.payroll_month, "month")} />
+                <PayrollDetail label="Month-on-month" value={monthDifference === null ? "No prior payroll record" : `${monthDifference >= 0 ? "+" : ""}${formatCurrency(monthDifference)}`} />
+                <PayrollDetail label="Payment date" value={latest.payment_date ? formatDate(latest.payment_date) : "Not paid yet"} />
+              </dl>
+            </div>
+          </div>
+        </>
+      )}
+    </DashboardLayout>
+  );
+}
+
+function PayrollStat({ title, value, detail, icon: Icon, tone }: Stat) {
+  return <div className="rounded-2xl border border-slate-800 bg-slate-950 p-5"><div className="flex items-start justify-between"><div><p className="text-sm text-slate-500">{title}</p><h2 className="mt-2 text-2xl font-bold">{value}</h2></div><div className={`rounded-xl bg-slate-900 p-3 ${tone}`}><Icon size={21} /></div></div><p className="mt-5 text-sm text-slate-500">{detail}</p></div>;
+}
+
+function PayrollDetail({ label, value }: { label: string; value: string }) {
+  return <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">{label}</dt><dd className="text-right font-medium text-slate-200">{value}</dd></div>;
 }
 
 function BusinessDashboard({ user }: { user: StoredUser }) {
@@ -513,7 +732,7 @@ function BusinessDashboard({ user }: { user: StoredUser }) {
           </p>
 
           <h1 className="mt-1 text-3xl font-bold">
-            Welcome back, {user.name || "there"}
+            {getGreeting()}, {user.name || "there"}
           </h1>
 
           <p className="mt-2 text-slate-400">

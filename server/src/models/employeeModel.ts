@@ -44,17 +44,21 @@ const employeeColumns = `
 
 export const getEmployees = async () => {
   return pool.query(
-    `SELECT ${employeeColumns}
+    `SELECT employees.*, roles.name AS role
      FROM employees
-     ORDER BY created_at DESC, id DESC`,
+     LEFT JOIN users ON users.id = employees.user_id
+     LEFT JOIN roles ON roles.id = users.role_id
+     ORDER BY employees.created_at DESC, employees.id DESC`,
   );
 };
 
 export const getEmployeeById = async (id: number) => {
   return pool.query(
-    `SELECT ${employeeColumns}
+    `SELECT employees.*, roles.name AS role
      FROM employees
-     WHERE id = $1`,
+     LEFT JOIN users ON users.id = employees.user_id
+     LEFT JOIN roles ON roles.id = users.role_id
+     WHERE employees.id = $1`,
     [id],
   );
 };
@@ -427,6 +431,76 @@ export const updateEmployee = async (id: number, employee: EmployeeInput) => {
       id,
     ],
   );
+};
+
+export const updateEmployeeAccountRole = async (
+  employeeId: number,
+  roleName: ProvisionedAccountRole,
+) => {
+  const client = await pool.connect();
+  let transactionStarted = false;
+
+  try {
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const employeeResult = await client.query<{
+      id: number;
+      user_id: number | null;
+    }>(
+      `SELECT id, user_id
+       FROM employees
+       WHERE id = $1
+       FOR UPDATE`,
+      [employeeId],
+    );
+    const employee = employeeResult.rows[0];
+
+    if (!employee) {
+      throw new Error("EMPLOYEE_NOT_FOUND");
+    }
+
+    if (!employee.user_id) {
+      throw new Error("EMPLOYEE_ACCOUNT_NOT_LINKED");
+    }
+
+    const roleResult = await client.query<{ id: number; name: string }>(
+      `SELECT id, name FROM roles WHERE name = $1`,
+      [roleName],
+    );
+    const role = roleResult.rows[0];
+
+    if (!role) {
+      throw new Error("ROLE_NOT_FOUND");
+    }
+
+    await client.query(
+      `UPDATE users
+       SET role_id = $1
+       WHERE id = $2`,
+      [role.id, employee.user_id],
+    );
+
+    const updated = await client.query(
+      `SELECT employees.*, roles.name AS role
+       FROM employees
+       JOIN users ON users.id = employees.user_id
+       JOIN roles ON roles.id = users.role_id
+       WHERE employees.id = $1`,
+      [employeeId],
+    );
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+    return updated;
+  } catch (error) {
+    if (transactionStarted) {
+      await client.query("ROLLBACK");
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 export interface EmployeeDeletionDependencies {

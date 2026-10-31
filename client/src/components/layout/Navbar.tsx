@@ -9,10 +9,27 @@ interface NavbarProps {
   sidebarCollapsed: boolean;
 }
 
+interface StoredUser {
+  name?: string;
+  email?: string;
+  role?: string;
+}
+
+const getStoredUser = (): StoredUser => {
+  try {
+    return JSON.parse(localStorage.getItem("user") || "{}") as StoredUser;
+  } catch {
+    return {};
+  }
+};
+
 export default function Navbar({
   sidebarCollapsed,
 }: NavbarProps) {
   const [profileOpen, setProfileOpen] = useState(false);
+  const user = getStoredUser();
+  const displayName = user.name?.trim() || user.email?.trim() || "EnterpriseHub user";
+  const initial = displayName.charAt(0).toUpperCase() || "E";
 
   return (
     <header
@@ -92,21 +109,20 @@ export default function Navbar({
                   text-sm font-semibold text-white
                 "
               >
-                A
+                {initial}
               </div>
 
               <div className="hidden text-left md:block">
                 <p className="text-sm font-medium text-white">
-                  Admin User
+                  {displayName}
                 </p>
 
                 <p className="text-xs text-slate-500">
-                  Administrator
+                  {user.role || "Authenticated user"}
                 </p>
               </div>
             </button>
 
-            {/* Profile Dropdown - Logout removed */}
             {profileOpen && (
               <div
                 className="
@@ -116,7 +132,8 @@ export default function Navbar({
                   text-slate-400 shadow-xl
                 "
               >
-                Signed in to EnterpriseHub
+                <p className="font-medium text-slate-200">{displayName}</p>
+                <p className="mt-1 text-xs text-slate-500">Signed in to EnterpriseHub</p>
               </div>
             )}
           </div>

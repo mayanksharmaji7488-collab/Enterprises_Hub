@@ -25,9 +25,10 @@ export const ROLE_PERMISSIONS = {
     "attendance",
     "payroll",
     "reports",
+    "settings",
   ],
 
-  [ROLES.EMPLOYEE]: ["dashboard", "attendance", "payroll"],
+  [ROLES.EMPLOYEE]: ["dashboard", "attendance", "payroll", "settings"],
 
   [ROLES.ANALYTICS]: ["dashboard", "analytics", "reports"],
 
@@ -54,18 +55,18 @@ export function getPermissionsForUser(
   if (role === ROLES.MANAGER || role === ROLES.EMPLOYEE) {
     switch (normalizedDepartment) {
       case "finance":
-        return ["dashboard", "payroll", "attendance"];
+        return ["dashboard", "payroll", "attendance", "settings"];
 
       case "sales":
-        return ["dashboard", "sales", "inventory", "attendance"];
+        return ["dashboard", "sales", "inventory", "attendance", "settings"];
 
       case "analytics":
-        return ["dashboard", "analytics", "reports", "attendance"];
+        return ["dashboard", "analytics", "reports", "attendance", "settings"];
 
       default:
         return role === ROLES.MANAGER
-          ? ["dashboard", "employees", "attendance", "payroll", "reports"]
-          : ["dashboard", "attendance", "payroll"];
+          ? ["dashboard", "employees", "attendance", "payroll", "reports", "settings"]
+          : ["dashboard", "attendance", "payroll", "settings"];
     }
   }
 

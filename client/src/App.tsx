@@ -63,7 +63,7 @@ function App() {
               <Route path="/reports" element={<ReportsPage />} />
             </Route>
 
-            {/* Admin Permission Required */}
+            {/* Personal account settings for every authenticated role. */}
             <Route element={<RoleGuard permission="settings" />}>
               <Route path="/settings" element={<SettingsPage />} />
             </Route>

@@ -9,12 +9,8 @@ const isValidId = (value) => {
     const id = Number(value);
     return Number.isInteger(id) && id > 0;
 };
-const isValidItemType = (value) => {
-    return value === "Product" || value === "Service";
-};
-const isValidStatus = (value) => {
-    return value === "Active" || value === "Inactive";
-};
+const isValidItemType = (value) => value === "Product" || value === "Service";
+const isValidStatus = (value) => value === "Active" || value === "Inactive";
 const normalizeNullableString = (value) => {
     if (value === undefined || value === null) {
         return null;
@@ -22,32 +18,22 @@ const normalizeNullableString = (value) => {
     const normalized = String(value).trim();
     return normalized === "" ? null : normalized;
 };
-const isValidNonNegativeNumber = (value) => {
-    return (typeof value === "number" &&
-        Number.isFinite(value) &&
-        value >= 0);
-};
-const isValidTaxRate = (value) => {
-    return (typeof value === "number" &&
-        Number.isFinite(value) &&
-        value >= 0 &&
-        value <= 100);
-};
-const buildProductServiceInput = (body) => {
-    const { item_code, name, description, item_type, unit, unit_price, tax_rate, status, } = body;
-    if (typeof item_code !== "string" ||
-        item_code.trim() === "") {
-        return null;
-    }
-    if (typeof name !== "string" ||
-        name.trim() === "") {
+const isValidNonNegativeNumber = (value) => typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0;
+const isValidTaxRate = (value) => typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 100;
+const buildProductServiceFields = (body) => {
+    const { name, description, item_type, unit, unit_price, tax_rate, status, } = body ?? {};
+    if (typeof name !== "string" || name.trim() === "") {
         return null;
     }
     if (!isValidItemType(item_type)) {
         return null;
     }
-    if (typeof unit !== "string" ||
-        unit.trim() === "") {
+    if (typeof unit !== "string" || unit.trim() === "") {
         return null;
     }
     if (!isValidNonNegativeNumber(unit_price)) {
@@ -60,7 +46,6 @@ const buildProductServiceInput = (body) => {
         return null;
     }
     return {
-        item_code: item_code.trim(),
         name: name.trim(),
         description: normalizeNullableString(description),
         item_type,
@@ -70,9 +55,21 @@ const buildProductServiceInput = (body) => {
         status,
     };
 };
-/* =========================================================
-   LIST PRODUCTS / SERVICES
-   ========================================================= */
+const buildProductServiceUpdateInput = (body) => {
+    const item_code = body?.item_code;
+    if (typeof item_code !== "string" || item_code.trim() === "") {
+        return null;
+    }
+    const fields = buildProductServiceFields(body);
+    if (!fields) {
+        return null;
+    }
+    return {
+        item_code: item_code.trim(),
+        ...fields,
+    };
+};
+/* LIST PRODUCTS / SERVICES */
 const list = async (_req, res) => {
     try {
         const result = await (0, productServiceModel_1.listProductServices)();
@@ -90,9 +87,7 @@ const list = async (_req, res) => {
     }
 };
 exports.list = list;
-/* =========================================================
-   GET PRODUCT / SERVICE
-   ========================================================= */
+/* GET PRODUCT / SERVICE */
 const getById = async (req, res) => {
     try {
         if (!isValidId(req.params.id)) {
@@ -101,8 +96,7 @@ const getById = async (req, res) => {
                 message: "Invalid product/service ID.",
             });
         }
-        const id = Number(req.params.id);
-        const result = await (0, productServiceModel_1.getProductServiceById)(id);
+        const result = await (0, productServiceModel_1.getProductServiceById)(Number(req.params.id));
         if (result.rows.length === 0) {
             return res.status(404).json({
                 success: false,
@@ -123,59 +117,53 @@ const getById = async (req, res) => {
     }
 };
 exports.getById = getById;
-/* =========================================================
-   CREATE PRODUCT / SERVICE
-   ========================================================= */
+/* CREATE PRODUCT / SERVICE */
 const create = async (req, res) => {
     try {
-        const input = buildProductServiceInput(req.body);
+        // The server generates item_code; the request must not supply it.
+        const input = buildProductServiceFields(req.body);
         if (!input) {
-            const { item_code, name, item_type, unit, unit_price, tax_rate, status, } = req.body;
-            if (typeof item_code !== "string" ||
-                item_code.trim() === "") {
-                return res.status(400).json({
-                    success: false,
-                    message: "Item code is required.",
-                });
-            }
-            if (typeof name !== "string" ||
-                name.trim() === "") {
+            const body = req.body ?? {};
+            if (typeof body.name !== "string" || body.name.trim() === "") {
                 return res.status(400).json({
                     success: false,
                     message: "Product/service name is required.",
                 });
             }
-            if (!isValidItemType(item_type)) {
+            if (!isValidItemType(body.item_type)) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid product/service type.",
                 });
             }
-            if (typeof unit !== "string" ||
-                unit.trim() === "") {
+            if (typeof body.unit !== "string" || body.unit.trim() === "") {
                 return res.status(400).json({
                     success: false,
                     message: "Unit is required.",
                 });
             }
-            if (!isValidNonNegativeNumber(unit_price)) {
+            if (!isValidNonNegativeNumber(body.unit_price)) {
                 return res.status(400).json({
                     success: false,
                     message: "Unit price must be a non-negative number.",
                 });
             }
-            if (!isValidTaxRate(tax_rate)) {
+            if (!isValidTaxRate(body.tax_rate)) {
                 return res.status(400).json({
                     success: false,
                     message: "Tax rate must be between 0 and 100.",
                 });
             }
-            if (!isValidStatus(status)) {
+            if (!isValidStatus(body.status)) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid product/service status.",
                 });
             }
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product/service details.",
+            });
         }
         const result = await (0, productServiceModel_1.createProductService)(input);
         return res.status(201).json({
@@ -189,7 +177,7 @@ const create = async (req, res) => {
         if (error?.code === "23505") {
             return res.status(409).json({
                 success: false,
-                message: "Item code already exists.",
+                message: "Generated item code already exists. Please try again.",
             });
         }
         return res.status(500).json({
@@ -199,9 +187,7 @@ const create = async (req, res) => {
     }
 };
 exports.create = create;
-/* =========================================================
-   UPDATE PRODUCT / SERVICE
-   ========================================================= */
+/* UPDATE PRODUCT / SERVICE */
 const update = async (req, res) => {
     try {
         if (!isValidId(req.params.id)) {
@@ -211,54 +197,12 @@ const update = async (req, res) => {
             });
         }
         const id = Number(req.params.id);
-        const input = buildProductServiceInput(req.body);
+        const input = buildProductServiceUpdateInput(req.body);
         if (!input) {
-            const { item_code, name, item_type, unit, unit_price, tax_rate, status, } = req.body;
-            if (typeof item_code !== "string" ||
-                item_code.trim() === "") {
-                return res.status(400).json({
-                    success: false,
-                    message: "Item code is required.",
-                });
-            }
-            if (typeof name !== "string" ||
-                name.trim() === "") {
-                return res.status(400).json({
-                    success: false,
-                    message: "Product/service name is required.",
-                });
-            }
-            if (!isValidItemType(item_type)) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Invalid product/service type.",
-                });
-            }
-            if (typeof unit !== "string" ||
-                unit.trim() === "") {
-                return res.status(400).json({
-                    success: false,
-                    message: "Unit is required.",
-                });
-            }
-            if (!isValidNonNegativeNumber(unit_price)) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Unit price must be a non-negative number.",
-                });
-            }
-            if (!isValidTaxRate(tax_rate)) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Tax rate must be between 0 and 100.",
-                });
-            }
-            if (!isValidStatus(status)) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Invalid product/service status.",
-                });
-            }
+            return res.status(400).json({
+                success: false,
+                message: "Valid item code, name, type, unit, price, tax rate, and status are required.",
+            });
         }
         const existing = await (0, productServiceModel_1.getProductServiceById)(id);
         if (existing.rows.length === 0) {
@@ -289,9 +233,7 @@ const update = async (req, res) => {
     }
 };
 exports.update = update;
-/* =========================================================
-   DELETE PRODUCT / SERVICE
-   ========================================================= */
+/* DELETE PRODUCT / SERVICE */
 const remove = async (req, res) => {
     try {
         if (!isValidId(req.params.id)) {
@@ -300,8 +242,7 @@ const remove = async (req, res) => {
                 message: "Invalid product/service ID.",
             });
         }
-        const id = Number(req.params.id);
-        const result = await (0, productServiceModel_1.deleteProductService)(id);
+        const result = await (0, productServiceModel_1.deleteProductService)(Number(req.params.id));
         if (result.rows.length === 0) {
             return res.status(404).json({
                 success: false,

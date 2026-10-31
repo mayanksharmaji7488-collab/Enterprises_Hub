@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { X } from "lucide-react";
+import { Download, X } from "lucide-react";
+import { downloadInvoicePdf } from "../../../utils/invoicePdf";
 
 export type InvoiceStatus =
   | "Draft"
@@ -14,6 +15,10 @@ export interface CustomerOption {
   customer_code: string;
   name: string;
   status: "Active" | "Inactive";
+  email?: string | null;
+  phone?: string | null;
+  billing_address?: string | null;
+  tax_number?: string | null;
 }
 
 export interface Invoice {
@@ -168,6 +173,28 @@ export default function InvoiceFormModal({
 
   const outstandingAmount =
     totalAmount - paidAmount;
+  const selectedCustomer = customers.find(
+    (customer) => customer.id === Number(form.customer_id),
+  );
+
+  const handleDownload = () => {
+    downloadInvoicePdf({
+      invoice: {
+        invoice_number: form.invoice_number,
+        invoice_date: form.invoice_date,
+        due_date: form.due_date || null,
+        status: form.status,
+        subtotal,
+        discount_amount: discountAmount,
+        tax_amount: taxAmount,
+        total_amount: totalAmount,
+        paid_amount: paidAmount,
+        outstanding_amount: outstandingAmount,
+        notes: form.notes.trim() || null,
+      },
+      customer: selectedCustomer,
+    });
+  };
 
   const updateField = (
     field: keyof InvoiceFormData,
@@ -274,7 +301,7 @@ export default function InvoiceFormModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-5">
+        <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-6 py-5">
           <div>
             <p className="text-xs font-medium uppercase tracking-wider text-blue-400">
               Invoice
@@ -293,14 +320,19 @@ export default function InvoiceFormModal({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <X size={22} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={handleDownload} disabled={submitting} className="inline-flex items-center gap-2 rounded-lg border border-amber-400/40 px-3 py-2 text-sm font-medium text-amber-300 transition hover:bg-amber-400/10 disabled:cursor-not-allowed disabled:opacity-50">
+              <Download size={16} /> Download PDF
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <X size={22} />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

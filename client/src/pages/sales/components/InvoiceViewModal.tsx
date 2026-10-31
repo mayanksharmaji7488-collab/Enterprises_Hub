@@ -1,4 +1,5 @@
-import { Pencil, Trash2, X } from "lucide-react";
+import { Download, Pencil, Trash2, X } from "lucide-react";
+import { downloadInvoicePdf } from "../../../utils/invoicePdf";
 import type {
   Invoice,
   InvoiceStatus,
@@ -25,6 +26,14 @@ interface InvoiceViewModalProps {
   invoice: Invoice | null;
   customerName?: string;
   customerCode?: string;
+  customer?: {
+    name: string;
+    customer_code?: string;
+    email?: string | null;
+    phone?: string | null;
+    billing_address?: string | null;
+    tax_number?: string | null;
+  };
   invoiceItems: InvoiceItem[];
   invoiceItemsLoading: boolean;
   invoiceItemError: string;
@@ -112,6 +121,7 @@ export default function InvoiceViewModal({
   invoice,
   customerName,
   customerCode,
+  customer,
   invoiceItems,
   invoiceItemsLoading,
   invoiceItemError,
@@ -134,7 +144,7 @@ export default function InvoiceViewModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-800 px-6 py-5">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-6 py-5">
           <div>
             <p className="text-xs font-medium uppercase tracking-wider text-blue-400">
               Invoice
@@ -150,13 +160,18 @@ export default function InvoiceViewModal({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-900 hover:text-white"
-          >
-            <X size={22} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => downloadInvoicePdf({ invoice, customer: customer || (customerName ? { name: customerName, customer_code: customerCode } : undefined), items: invoiceItems, payments: invoicePayments })} className="inline-flex items-center gap-2 rounded-lg border border-amber-400/40 px-3 py-2 text-sm font-medium text-amber-300 transition hover:bg-amber-400/10">
+              <Download size={16} /> Download PDF
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-900 hover:text-white"
+            >
+              <X size={22} />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

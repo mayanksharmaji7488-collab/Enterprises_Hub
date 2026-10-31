@@ -25,6 +25,7 @@ interface Employee {
   joining_date: string;
   salary: string | number;
   status: EmployeeStatus;
+  role: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -93,7 +94,7 @@ const toForm = (employee: Employee): EmployeeForm => ({
   joining_date: employee.joining_date.slice(0, 10),
   salary: String(employee.salary),
   status: employee.status,
-  role: "Employee",
+  role: employee.role === "Manager" ? "Manager" : "Employee",
   temporary_password: "",
   confirm_temporary_password: "",
 });
@@ -321,6 +322,17 @@ export default function EmployeesPage() {
     try {
       if (editingEmployee) {
         await axios.put(`${API_URL}/${editingEmployee.id}`, payload, authConfig());
+        if (
+          isAdmin &&
+          editingEmployee.user_id &&
+          form.role !== editingEmployee.role
+        ) {
+          await axios.patch(
+            `${API_URL}/${editingEmployee.id}/role`,
+            { role: form.role },
+            authConfig(),
+          );
+        }
       } else {
         const response = await axios.post(API_URL, payload, authConfig());
         setCreatedAccount({
@@ -424,7 +436,8 @@ export default function EmployeesPage() {
           <Input label="Joining Date" type="date" required value={form.joining_date} onChange={(event) => updateForm("joining_date", event.target.value)} />
           <Input label="Salary" type="number" min="0" step="0.01" required value={form.salary} onChange={(event) => updateForm("salary", event.target.value)} />
           <div className="space-y-2"><label className="block text-sm text-slate-300">Status</label><select className="w-full rounded-xl border border-slate-600 bg-slate-700 px-4 py-3 text-white outline-none transition focus:border-blue-500" value={form.status} onChange={(event) => updateForm("status", event.target.value)}><option value="Active">Active</option><option value="Inactive">Inactive</option></select></div>
-          {!editingEmployee && <><div className="space-y-2"><label className="block text-sm text-slate-300">Account Role</label><select className="w-full rounded-xl border border-slate-600 bg-slate-700 px-4 py-3 text-white outline-none transition focus:border-blue-500" value={form.role} onChange={(event) => updateForm("role", event.target.value)}><option value="Employee">Employee</option><option value="Manager">Manager</option></select></div><Input label="Temporary Password" type="password" minLength={12} required placeholder="12+ characters, upper/lowercase and number" value={form.temporary_password} onChange={(event) => updateForm("temporary_password", event.target.value)} /><Input label="Confirm Temporary Password" type="password" minLength={12} required value={form.confirm_temporary_password} onChange={(event) => updateForm("confirm_temporary_password", event.target.value)} /></>}
+          <div className="space-y-2"><label className="block text-sm text-slate-300">Account Role</label><select className="w-full rounded-xl border border-slate-600 bg-slate-700 px-4 py-3 text-white outline-none transition focus:border-blue-500 disabled:cursor-not-allowed disabled:opacity-60" value={form.role} disabled={!editingEmployee ? false : !isAdmin || !editingEmployee.user_id} onChange={(event) => updateForm("role", event.target.value)}><option value="Employee">Employee</option><option value="Manager">Manager</option></select>{editingEmployee && !editingEmployee.user_id && <p className="text-xs text-slate-400">No linked login account is available to update.</p>}</div>
+          {!editingEmployee && <><Input label="Temporary Password" type="password" minLength={12} required placeholder="12+ characters, upper/lowercase and number" value={form.temporary_password} onChange={(event) => updateForm("temporary_password", event.target.value)} /><Input label="Confirm Temporary Password" type="password" minLength={12} required value={form.confirm_temporary_password} onChange={(event) => updateForm("confirm_temporary_password", event.target.value)} /></>}
         </div><div className="flex justify-end gap-3"><Button type="button" className="bg-slate-600 hover:bg-slate-500" onClick={() => setIsFormOpen(false)}>Cancel</Button><Button type="submit" disabled={isSubmitting}>{isSubmitting ? "Saving…" : editingEmployee ? "Save Changes" : "Create Employee"}</Button></div></form>
       </div></div>}
 

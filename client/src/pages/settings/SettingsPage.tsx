@@ -205,6 +205,7 @@ export default function SettingsPage() {
       // Keep cached account information synchronized.
       try {
         localStorage.setItem("user", JSON.stringify(result.user));
+        window.dispatchEvent(new Event("enterprisehub-auth-updated"));
       } catch (storageError) {
         console.warn(
           "Could not update cached user profile:",

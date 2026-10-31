@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deleteEmployee = exports.getEmployeeDeletionDependencies = exports.updateEmployee = exports.createAccountForExistingEmployee = exports.createProvisionedEmployee = exports.createEmployee = exports.createDepartment = exports.getDepartments = exports.getEmployeeById = exports.getEmployees = void 0;
+exports.deleteEmployee = exports.getEmployeeDeletionDependencies = exports.updateEmployeeAccountRole = exports.updateEmployee = exports.createAccountForExistingEmployee = exports.createProvisionedEmployee = exports.createEmployee = exports.createDepartment = exports.getDepartments = exports.getEmployeeById = exports.getEmployees = void 0;
 const db_1 = __importDefault(require("../db"));
 const employeeColumns = `
   id,
@@ -22,15 +22,19 @@ const employeeColumns = `
   updated_at
 `;
 const getEmployees = async () => {
-    return db_1.default.query(`SELECT ${employeeColumns}
+    return db_1.default.query(`SELECT employees.*, roles.name AS role
      FROM employees
-     ORDER BY created_at DESC, id DESC`);
+     LEFT JOIN users ON users.id = employees.user_id
+     LEFT JOIN roles ON roles.id = users.role_id
+     ORDER BY employees.created_at DESC, employees.id DESC`);
 };
 exports.getEmployees = getEmployees;
 const getEmployeeById = async (id) => {
-    return db_1.default.query(`SELECT ${employeeColumns}
+    return db_1.default.query(`SELECT employees.*, roles.name AS role
      FROM employees
-     WHERE id = $1`, [id]);
+     LEFT JOIN users ON users.id = employees.user_id
+     LEFT JOIN roles ON roles.id = users.role_id
+     WHERE employees.id = $1`, [id]);
 };
 exports.getEmployeeById = getEmployeeById;
 const getDepartments = async () => {
@@ -291,6 +295,51 @@ const updateEmployee = async (id, employee) => {
     ]);
 };
 exports.updateEmployee = updateEmployee;
+const updateEmployeeAccountRole = async (employeeId, roleName) => {
+    const client = await db_1.default.connect();
+    let transactionStarted = false;
+    try {
+        await client.query("BEGIN");
+        transactionStarted = true;
+        const employeeResult = await client.query(`SELECT id, user_id
+       FROM employees
+       WHERE id = $1
+       FOR UPDATE`, [employeeId]);
+        const employee = employeeResult.rows[0];
+        if (!employee) {
+            throw new Error("EMPLOYEE_NOT_FOUND");
+        }
+        if (!employee.user_id) {
+            throw new Error("EMPLOYEE_ACCOUNT_NOT_LINKED");
+        }
+        const roleResult = await client.query(`SELECT id, name FROM roles WHERE name = $1`, [roleName]);
+        const role = roleResult.rows[0];
+        if (!role) {
+            throw new Error("ROLE_NOT_FOUND");
+        }
+        await client.query(`UPDATE users
+       SET role_id = $1
+       WHERE id = $2`, [role.id, employee.user_id]);
+        const updated = await client.query(`SELECT employees.*, roles.name AS role
+       FROM employees
+       JOIN users ON users.id = employees.user_id
+       JOIN roles ON roles.id = users.role_id
+       WHERE employees.id = $1`, [employeeId]);
+        await client.query("COMMIT");
+        transactionStarted = false;
+        return updated;
+    }
+    catch (error) {
+        if (transactionStarted) {
+            await client.query("ROLLBACK");
+        }
+        throw error;
+    }
+    finally {
+        client.release();
+    }
+};
+exports.updateEmployeeAccountRole = updateEmployeeAccountRole;
 const getEmployeeDeletionDependencies = async (id) => {
     return db_1.default.query(`SELECT
        EXISTS (
