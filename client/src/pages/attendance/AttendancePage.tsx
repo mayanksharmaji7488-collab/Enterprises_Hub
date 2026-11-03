@@ -19,6 +19,7 @@ const API_URL = "http://localhost:5000/api/attendance";
 const EMPLOYEE_API_URL = "http://localhost:5000/api/employees";
 
 type AttendanceStatus = "Present" | "Absent" | "Leave" | "Half Day";
+type CheckOutStatus = "Present" | "Half Day";
 
 interface AttendanceRecord {
   id: number;
@@ -160,6 +161,7 @@ export default function AttendancePage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [checkOutStatus, setCheckOutStatus] = useState<CheckOutStatus>("Present");
   const attendanceRequestId = useRef(0);
 
   const storedUser = localStorage.getItem("user");
@@ -171,8 +173,7 @@ export default function AttendancePage() {
     }
   })();
   const isAdmin = role === "Admin";
-  const isManager = role === "Manager";
-  const isManagementUser = isAdmin || isManager;
+  const isManagementUser = isAdmin;
 
   const authConfig = () => ({
     headers: {
@@ -324,7 +325,11 @@ export default function AttendancePage() {
     setError("");
 
     try {
-      await axios.post(`${API_URL}/${endpoint}`, {}, authConfig());
+      await axios.post(
+        `${API_URL}/${endpoint}`,
+        endpoint === "check-out" ? { status: checkOutStatus } : {},
+        authConfig(),
+      );
       await loadAttendance();
     } catch (requestError) {
       setError(getErrorMessage(requestError));
@@ -370,9 +375,29 @@ export default function AttendancePage() {
           </Card>
         ) : (
           <Card>
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
               <Input label="Attendance Date" type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} />
-              <div className="flex flex-col items-start gap-2 sm:items-end"><div className="flex gap-3"><Button className="flex items-center gap-2" disabled={!isTodaySelected || isSubmitting || Boolean(todayRecord?.check_in_at)} onClick={() => void handleSelfService("check-in")}><LogIn size={17} /> Check In</Button><Button className="flex items-center gap-2" disabled={!isTodaySelected || isSubmitting || !todayRecord?.check_in_at || Boolean(todayRecord.check_out_at)} onClick={() => void handleSelfService("check-out")}><LogOut size={17} /> Check Out</Button></div>{!isTodaySelected && <p className="text-xs text-slate-400">Check-in and check-out are available only for today.</p>}</div>
+              <div className="flex flex-col items-start gap-3 sm:items-end">
+                {!todayRecord?.check_in_at ? (
+                  <Button className="flex items-center gap-2" disabled={!isTodaySelected || isSubmitting} onClick={() => void handleSelfService("check-in")}><LogIn size={17} /> Check In</Button>
+                ) : (
+                  <div className="w-full rounded-xl border border-slate-700 bg-slate-950/50 p-3 sm:w-auto">
+                    <p className="text-xs text-slate-400">Checked in at <span className="font-semibold text-white">{formatTime(todayRecord.check_in_at)}</span></p>
+                    {todayRecord.check_out_at ? (
+                      <p className="mt-1 text-xs text-slate-400">Checked out at <span className="font-semibold text-white">{formatTime(todayRecord.check_out_at)}</span> <span className="text-blue-300">({todayRecord.status === "Half Day" ? "Half Day" : "Full Day"})</span></p>
+                    ) : (
+                      <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+                        <div className="flex gap-3 text-xs text-slate-300">
+                          <label className="flex cursor-pointer items-center gap-1.5"><input type="radio" name="checkout-status" checked={checkOutStatus === "Present"} onChange={() => setCheckOutStatus("Present")} /> Full Day</label>
+                          <label className="flex cursor-pointer items-center gap-1.5"><input type="radio" name="checkout-status" checked={checkOutStatus === "Half Day"} onChange={() => setCheckOutStatus("Half Day")} /> Half Day</label>
+                        </div>
+                        <Button className="flex items-center gap-2" disabled={!isTodaySelected || isSubmitting} onClick={() => void handleSelfService("check-out")}><LogOut size={17} /> Check Out</Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {!isTodaySelected && <p className="text-xs text-slate-400">Check-in and check-out are available only for today.</p>}
+              </div>
             </div>
           </Card>
         )}
@@ -394,10 +419,33 @@ function AttendanceStatusOptions() {
 }
 
 function SummaryCard({ label, value, color }: { label: string; value: number; color: string }) {
-  return <Card><div className="flex items-center justify-between"><div><p className="text-sm text-slate-400">{label}</p><p className={`mt-2 text-3xl font-bold ${color}`}>{value}</p></div><Users className="text-slate-500" size={24} /></div></Card>;
+  return (
+    <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:border-slate-700">
+      <div className="flex items-start justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">{label}</p>
+          <p className={`mt-2 text-3xl font-extrabold tracking-tight ${color}`}>{value}</p>
+        </div>
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950 border border-slate-800 text-slate-400">
+          <Users size={18} />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function StatusBadge({ status }: { status: AttendanceStatus }) {
-  const styles: Record<AttendanceStatus, string> = { Present: "bg-emerald-500/15 text-emerald-300", Absent: "bg-red-500/15 text-red-300", Leave: "bg-amber-500/15 text-amber-300", "Half Day": "bg-blue-500/15 text-blue-300" };
-  return <span className={`rounded-full px-3 py-1 text-xs font-semibold ${styles[status]}`}>{status}</span>;
+  const styles: Record<AttendanceStatus, { bg: string; dot: string }> = {
+    Present: { bg: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20", dot: "bg-emerald-400" },
+    Absent: { bg: "bg-red-500/10 text-red-400 border-red-500/20", dot: "bg-red-400" },
+    Leave: { bg: "bg-amber-500/10 text-amber-400 border-amber-500/20", dot: "bg-amber-400" },
+    "Half Day": { bg: "bg-blue-500/10 text-blue-400 border-blue-500/20", dot: "bg-blue-400" },
+  };
+  const current = styles[status] || styles.Present;
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${current.bg}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${current.dot}`} />
+      <span>{status}</span>
+    </span>
+  );
 }

@@ -26,7 +26,8 @@ export interface AttendanceFilters {
 const attendanceColumns = `
   attendance_records.id,
   attendance_records.employee_id,
-  attendance_records.attendance_date,
+  -- Keep date-only values out of JavaScript Date timezone conversion.
+  TO_CHAR(attendance_records.attendance_date, 'YYYY-MM-DD') AS attendance_date,
   attendance_records.check_in_at,
   attendance_records.check_out_at,
   attendance_records.status,
@@ -241,18 +242,20 @@ export const checkInAttendance = async (
 
 export const checkOutAttendance = async (
   id: number,
-  checkOutAt: string
+  checkOutAt: string,
+  status: Extract<AttendanceStatus, "Present" | "Half Day">
 ) => {
   return pool.query(
     `UPDATE attendance_records
      SET
        check_out_at = $1,
+       status = $2,
        updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2
+     WHERE id = $3
        AND check_in_at IS NOT NULL
        AND check_out_at IS NULL
        AND check_in_at < $1
      RETURNING id`,
-    [checkOutAt, id]
+    [checkOutAt, status, id]
   );
 };

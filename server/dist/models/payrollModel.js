@@ -8,7 +8,9 @@ const db_1 = __importDefault(require("../db"));
 const payrollColumns = `
   payroll_records.id,
   payroll_records.employee_id,
-  payroll_records.payroll_month,
+  -- PostgreSQL DATE is otherwise parsed by node-postgres as a local-midnight
+  -- JavaScript Date and serialized as the prior UTC day in Asia/Kolkata.
+  TO_CHAR(payroll_records.payroll_month, 'YYYY-MM-DD') AS payroll_month,
   payroll_records.base_salary,
   payroll_records.working_days,
   payroll_records.present_days,

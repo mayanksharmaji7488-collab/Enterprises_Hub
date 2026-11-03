@@ -1,9 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import axios from "axios";
-import { Eye, Pencil, Plus, Trash2, Users, X } from "lucide-react";
+import { Eye, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
 import DashboardLayout from "../../components/layout/DashboardLayout";
 import Button from "../../components/ui/Button";
-import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
 
 const API_URL = "http://localhost:5000/api/employees";
@@ -123,6 +122,9 @@ export default function EmployeesPage() {
   const [departmentFormError, setDepartmentFormError] = useState("");
   const [isCreatingDepartment, setIsCreatingDepartment] = useState(false);
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedDepartment, setSelectedDepartment] = useState("");
+
   const storedUser = localStorage.getItem("user");
   const isAdmin = (() => {
     try {
@@ -135,11 +137,29 @@ export default function EmployeesPage() {
     new Set(
       employees
         .map((employee) => employee.department.trim())
-        .filter(Boolean)
-        .concat(departments)
+        .filter((department) => department && department.toLowerCase() !== "manager")
+        .concat(departments.map((department) => department.trim()))
         .concat(editingEmployee?.department.trim() || "")
     )
-  ).sort((first, second) => first.localeCompare(second));
+  )
+    .filter((department) => department && department.toLowerCase() !== "manager")
+    .sort((first, second) => first.localeCompare(second));
+
+  const filteredEmployees = useMemo(() => {
+    return employees.filter((employee) => {
+      const fullName = `${employee.first_name} ${employee.last_name}`.toLowerCase();
+      const query = searchQuery.toLowerCase().trim();
+      const matchesSearch =
+        !query ||
+        fullName.includes(query) ||
+        employee.email.toLowerCase().includes(query) ||
+        employee.employee_code.toLowerCase().includes(query) ||
+        employee.position.toLowerCase().includes(query);
+      const matchesDepartment =
+        !selectedDepartment || employee.department === selectedDepartment;
+      return matchesSearch && matchesDepartment;
+    });
+  }, [employees, searchQuery, selectedDepartment]);
 
   const authConfig = () => ({
     headers: {
@@ -389,39 +409,156 @@ export default function EmployeesPage() {
         {error && <div className="rounded-xl border border-red-500/50 bg-red-500/10 px-4 py-3 text-sm text-red-200">{error}</div>}
         {createdAccount && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"><p className="font-semibold">{createdAccount.role} account created</p><p className="mt-1">Employee code: {createdAccount.employee_code}</p><p>Company login: {createdAccount.email}</p><p className="mt-1 text-emerald-200/80">This is an application login identifier; an email inbox was not provisioned.</p></div>}
 
-        <Card>
+        {/* Search & Department Filters Toolbar */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 shadow-lg">
+          <div className="relative flex-1 max-w-md">
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search by name, email, code or role..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full rounded-xl border border-slate-700/80 bg-slate-950 py-2 pl-10 pr-4 text-xs sm:text-sm text-white placeholder:text-slate-500 outline-none transition focus:border-blue-500"
+            />
+          </div>
+
+          <div className="flex items-center gap-3">
+            <select
+              value={selectedDepartment}
+              onChange={(e) => setSelectedDepartment(e.target.value)}
+              className="rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 text-xs sm:text-sm font-medium text-slate-300 outline-none transition focus:border-blue-500"
+              aria-label="Filter by department"
+            >
+              <option value="">All Departments ({employees.length})</option>
+              {departmentOptions.map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+
+            <span className="text-xs font-semibold text-slate-400 bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-700/60 shrink-0">
+              {filteredEmployees.length} {filteredEmployees.length === 1 ? "Employee" : "Employees"}
+            </span>
+          </div>
+        </div>
+
+        {/* Employees Table Card */}
+        <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 shadow-xl overflow-hidden">
           {isLoading ? (
-            <div className="py-16 text-center text-slate-400">Loading employees…</div>
+            <div className="py-20 text-center text-sm text-slate-400">Loading employees list…</div>
           ) : employees.length === 0 ? (
+            <div className="py-20 text-center">
+              <Users className="mx-auto mb-4 text-slate-500" size={44} />
+              <p className="text-lg font-bold text-white">No employees registered</p>
+              <p className="mt-1 text-xs text-slate-400">Add your first employee to get started.</p>
+            </div>
+          ) : filteredEmployees.length === 0 ? (
             <div className="py-16 text-center">
-              <Users className="mx-auto mb-4 text-slate-500" size={40} />
-              <p className="text-lg font-semibold">No employees yet</p>
-              <p className="mt-2 text-slate-400">Add your first employee to get started.</p>
+              <p className="text-sm font-semibold text-slate-300">No matching employees found</p>
+              <p className="mt-1 text-xs text-slate-500">Try adjusting your search query or department filter.</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-width :900px text-left text-sm">
-                <thead className="border-b border-slate-700 text-slate-400"><tr>
-                  <th className="px-3 py-3 font-medium">Employee</th><th className="px-3 py-3 font-medium">Code</th><th className="px-3 py-3 font-medium">Department</th><th className="px-3 py-3 font-medium">Position</th><th className="px-3 py-3 font-medium">Joining Date</th><th className="px-3 py-3 font-medium">Status</th><th className="px-3 py-3 text-right font-medium">Actions</th>
-                </tr></thead>
-                <tbody>
-                  {employees.map((employee) => (
-                    <tr key={employee.id} className="border-b border-slate-700/70 text-slate-200 last:border-0">
-                      <td className="px-3 py-4"><p className="font-semibold text-white">{employee.first_name} {employee.last_name}</p><p className="mt-1 text-xs text-slate-400">{employee.email}</p></td>
-                      <td className="px-3 py-4">{employee.employee_code}</td><td className="px-3 py-4">{employee.department}</td><td className="px-3 py-4">{employee.position}</td><td className="px-3 py-4">{formatDate(employee.joining_date)}</td>
-                      <td className="px-3 py-4"><span className={`rounded-full px-3 py-1 text-xs font-semibold ${employee.status === "Active" ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-600 text-slate-300"}`}>{employee.status}</span></td>
-                      <td className="px-3 py-4"><div className="flex justify-end gap-2">
-                        <button aria-label={`View ${employee.first_name}`} className="rounded-lg p-2 text-slate-300 transition hover:bg-slate-700 hover:text-white" onClick={() => void openDetails(employee.id)}><Eye size={17} /></button>
-                        <button aria-label={`Edit ${employee.first_name}`} className="rounded-lg p-2 text-blue-300 transition hover:bg-blue-500/15 hover:text-blue-200" onClick={() => void openEditForm(employee.id)}><Pencil size={17} /></button>
-                        {isAdmin && <button aria-label={`Delete ${employee.first_name}`} className="rounded-lg p-2 text-red-300 transition hover:bg-red-500/15 hover:text-red-200" onClick={() => { setError(""); setEmployeeToDelete(employee); }}><Trash2 size={17} /></button>}
-                      </div></td>
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
+                  <tr>
+                    <th className="px-4 py-3.5 font-semibold">Employee</th>
+                    <th className="px-4 py-3.5 font-semibold">Code</th>
+                    <th className="px-4 py-3.5 font-semibold">Department</th>
+                    <th className="px-4 py-3.5 font-semibold">Position</th>
+                    <th className="px-4 py-3.5 font-semibold">Joining Date</th>
+                    <th className="px-4 py-3.5 font-semibold">Status</th>
+                    <th className="px-4 py-3.5 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {filteredEmployees.map((employee) => (
+                    <tr
+                      key={employee.id}
+                      className="text-slate-200 transition-colors hover:bg-slate-800/40"
+                    >
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-xs font-bold text-white shadow-xs">
+                            {employee.first_name.charAt(0)}{employee.last_name.charAt(0)}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">
+                              {employee.first_name} {employee.last_name}
+                            </p>
+                            <p className="text-xs text-slate-400 truncate">{employee.email}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className="font-mono text-xs px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/60 text-slate-300">
+                          {employee.employee_code}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-blue-400 border border-blue-500/20">
+                          {employee.department}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-300">{employee.position}</td>
+                      <td className="px-4 py-3.5 text-slate-400 text-xs">{formatDate(employee.joining_date)}</td>
+                      <td className="px-4 py-3.5">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                            employee.status === "Active"
+                              ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                              : "bg-slate-800 text-slate-400 border-slate-700"
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              employee.status === "Active" ? "bg-emerald-400" : "bg-slate-500"
+                            }`}
+                          />
+                          <span>{employee.status}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            aria-label={`View ${employee.first_name}`}
+                            className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                            onClick={() => void openDetails(employee.id)}
+                            title="View details"
+                          >
+                            <Eye size={16} />
+                          </button>
+                          <button
+                            aria-label={`Edit ${employee.first_name}`}
+                            className="rounded-lg p-2 text-blue-400 transition hover:bg-blue-500/15 hover:text-blue-300"
+                            onClick={() => void openEditForm(employee.id)}
+                            title="Edit employee"
+                          >
+                            <Pencil size={16} />
+                          </button>
+                          {isAdmin && (
+                            <button
+                              aria-label={`Delete ${employee.first_name}`}
+                              className="rounded-lg p-2 text-red-400 transition hover:bg-red-500/15 hover:text-red-300"
+                              onClick={() => {
+                                setError("");
+                                setEmployeeToDelete(employee);
+                              }}
+                              title="Delete employee"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
-        </Card>
+        </div>
       </div>
 
       {isFormOpen && <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/80 p-4"><div className="mx-auto my-8 max-w-4xl rounded-2xl bg-slate-800 p-6 shadow-2xl">

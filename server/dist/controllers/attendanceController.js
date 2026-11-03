@@ -327,6 +327,13 @@ const employeeCheckIn = async (req, res) => {
 };
 exports.employeeCheckIn = employeeCheckIn;
 const employeeCheckOut = async (req, res) => {
+    const status = req.body?.status;
+    if (status !== "Present" && status !== "Half Day") {
+        return res.status(400).json({
+            success: false,
+            message: "check-out status must be Present or Half Day",
+        });
+    }
     try {
         const employee = await getLinkedEmployee(req, res);
         if (!employee) {
@@ -344,7 +351,7 @@ const employeeCheckOut = async (req, res) => {
         if (checkOutAt <= new Date(record.check_in_at)) {
             return res.status(400).json({ success: false, message: "Check-out time cannot be earlier than check-in time" });
         }
-        const checkOutResult = await (0, attendanceModel_1.checkOutAttendance)(record.id, checkOutAt.toISOString());
+        const checkOutResult = await (0, attendanceModel_1.checkOutAttendance)(record.id, checkOutAt.toISOString(), status);
         if (checkOutResult.rows.length === 0) {
             return res.status(409).json({
                 success: false,

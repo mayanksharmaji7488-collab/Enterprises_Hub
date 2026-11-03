@@ -394,78 +394,78 @@ export default function InventoryPage() {
 
         {/* KPI Metric Cards */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-2xl border border-gray-800 bg-gray-900/90 p-5 shadow-sm">
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:border-slate-700">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Tracked Items
                 </p>
-                <p className="mt-2 text-3xl font-bold text-white">
+                <p className="mt-2 text-3xl font-extrabold text-white tracking-tight">
                   {summary.tracked_items}
                 </p>
-                <p className="mt-1 text-xs text-gray-500">
+                <p className="mt-1 text-xs text-slate-500">
                   Active catalog products in stock
                 </p>
               </div>
-              <div className="rounded-xl bg-blue-500/10 p-3 text-blue-400 border border-blue-500/20">
-                <Boxes size={24} />
+              <div className="rounded-2xl bg-blue-500/10 p-3 text-blue-400 border border-blue-500/20 shadow-inner">
+                <Boxes size={22} />
               </div>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-gray-800 bg-gray-900/90 p-5 shadow-sm">
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:border-slate-700">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Low Stock Alerts
                 </p>
-                <p className="mt-2 text-3xl font-bold text-amber-400">
+                <p className="mt-2 text-3xl font-extrabold text-amber-400 tracking-tight">
                   {summary.low_stock_items}
                 </p>
-                <p className="mt-1 text-xs text-gray-500">
+                <p className="mt-1 text-xs text-slate-500">
                   At or below reorder threshold
                 </p>
               </div>
-              <div className="rounded-xl bg-amber-500/10 p-3 text-amber-400 border border-amber-500/20">
-                <AlertTriangle size={24} />
+              <div className="rounded-2xl bg-amber-500/10 p-3 text-amber-400 border border-amber-500/20 shadow-inner">
+                <AlertTriangle size={22} />
               </div>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-gray-800 bg-gray-900/90 p-5 shadow-sm">
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:border-slate-700">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Out of Stock
                 </p>
-                <p className="mt-2 text-3xl font-bold text-rose-400">
+                <p className="mt-2 text-3xl font-extrabold text-rose-400 tracking-tight">
                   {summary.out_of_stock_items}
                 </p>
-                <p className="mt-1 text-xs text-gray-500">
+                <p className="mt-1 text-xs text-slate-500">
                   Items with zero on-hand quantity
                 </p>
               </div>
-              <div className="rounded-xl bg-rose-500/10 p-3 text-rose-400 border border-rose-500/20">
-                <XCircle size={24} />
+              <div className="rounded-2xl bg-rose-500/10 p-3 text-rose-400 border border-rose-500/20 shadow-inner">
+                <XCircle size={22} />
               </div>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-gray-800 bg-gray-900/90 p-5 shadow-sm">
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:border-slate-700">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Inventory Valuation
                 </p>
-                <p className="mt-2 text-2xl font-bold text-emerald-400 truncate">
+                <p className="mt-2 text-2xl font-extrabold text-emerald-400 tracking-tight truncate">
                   {formatCurrency(summary.stock_value)}
                 </p>
-                <p className="mt-1 text-xs text-gray-500">
+                <p className="mt-1 text-xs text-slate-500">
                   Current stock × unit price
                 </p>
               </div>
-              <div className="rounded-xl bg-emerald-500/10 p-3 text-emerald-400 border border-emerald-500/20">
-                <Package size={24} />
+              <div className="rounded-2xl bg-emerald-500/10 p-3 text-emerald-400 border border-emerald-500/20 shadow-inner">
+                <Package size={22} />
               </div>
             </div>
           </div>

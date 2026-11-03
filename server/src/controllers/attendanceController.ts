@@ -428,6 +428,15 @@ export const employeeCheckIn = async (req: AuthRequest, res: Response) => {
 };
 
 export const employeeCheckOut = async (req: AuthRequest, res: Response) => {
+  const status = req.body?.status;
+
+  if (status !== "Present" && status !== "Half Day") {
+    return res.status(400).json({
+      success: false,
+      message: "check-out status must be Present or Half Day",
+    });
+  }
+
   try {
     const employee = await getLinkedEmployee(req, res);
 
@@ -456,6 +465,7 @@ export const employeeCheckOut = async (req: AuthRequest, res: Response) => {
     const checkOutResult = await checkOutAttendance(
       record.id as number,
       checkOutAt.toISOString(),
+      status,
     );
 
     if (checkOutResult.rows.length === 0) {

@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import axios from "axios";
 import {
   Eye,
-  FileText,
   Pencil,
   Plus,
   Trash2,
@@ -162,7 +161,16 @@ const formatCurrency = (value: string | number) => {
 };
 
 const formatMonth = (value: string) => {
-  const date = new Date(`${value.slice(0, 10)}T00:00:00`);
+  // Payroll periods are calendar months, never instants. Build the date from
+  // numeric parts so a database timestamp or browser timezone cannot display
+  // the preceding month.
+  const match = /^(\d{4})-(\d{2})/.exec(value);
+
+  if (!match) {
+    return value;
+  }
+
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, 1);
 
   if (Number.isNaN(date.getTime())) {
     return value;
@@ -1053,31 +1061,34 @@ function PayrollStatusOptions() {
 
 function SummaryCard({ label, value }: { label: string; value: string }) {
   return (
-    <Card>
-      <div className="flex items-center justify-between">
+    <div className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:border-slate-700">
+      <div className="flex items-start justify-between">
         <div>
-          <p className="text-sm text-slate-400">{label}</p>
-          <p className="mt-2 text-lg font-bold text-white">{value}</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">{label}</p>
+          <p className="mt-2 text-xl sm:text-2xl font-extrabold tracking-tight text-white">{value}</p>
         </div>
-
-        <FileText className="text-slate-500" size={24} />
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950 border border-slate-800 text-slate-400">
+          <WalletCards size={18} />
+        </div>
       </div>
-    </Card>
+    </div>
   );
 }
 
 function StatusBadge({ status }: { status: PayrollStatus }) {
-  const styles: Record<PayrollStatus, string> = {
-    Draft: "bg-amber-500/15 text-amber-300",
-    Processed: "bg-blue-500/15 text-blue-300",
-    Paid: "bg-emerald-500/15 text-emerald-300",
+  const styles: Record<PayrollStatus, { bg: string; dot: string }> = {
+    Draft: { bg: "bg-amber-500/10 text-amber-400 border-amber-500/20", dot: "bg-amber-400" },
+    Processed: { bg: "bg-blue-500/10 text-blue-400 border-blue-500/20", dot: "bg-blue-400" },
+    Paid: { bg: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20", dot: "bg-emerald-400" },
   };
+  const current = styles[status] || styles.Draft;
 
   return (
     <span
-      className={`rounded-full px-3 py-1 text-xs font-semibold ${styles[status]}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${current.bg}`}
     >
-      {status}
+      <span className={`h-1.5 w-1.5 rounded-full ${current.dot}`} />
+      <span>{status}</span>
     </span>
   );
 }

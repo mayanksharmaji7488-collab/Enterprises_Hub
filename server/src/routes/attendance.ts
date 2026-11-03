@@ -17,15 +17,18 @@ const router = Router();
 
 router.use(authenticateToken);
 
-router.get("/summary", authorizeRole("Admin", "Manager"), getAttendanceSummary);
-router.post("/check-in", authorizeRole("Admin", "Employee"), employeeCheckIn);
-router.post("/check-out", authorizeRole("Admin", "Employee"), employeeCheckOut);
-router.get("/me", authorizeRole("Admin", "Employee"), getMyAttendance);
+// Administrative attendance management is intentionally Admin-only. Managers
+// use the same self-service endpoints as Employees, scoped by the token's
+// linked employee profile.
+router.get("/summary", authorizeRole("Admin"), getAttendanceSummary);
+router.post("/check-in", authorizeRole("Admin", "Manager", "Employee"), employeeCheckIn);
+router.post("/check-out", authorizeRole("Admin", "Manager", "Employee"), employeeCheckOut);
+router.get("/me", authorizeRole("Admin", "Manager", "Employee"), getMyAttendance);
 
-router.get("/", authorizeRole("Admin", "Manager"), listAttendance);
-router.get("/:id", authorizeRole("Admin", "Manager"), getAttendance);
-router.post("/", authorizeRole("Admin", "Manager"), createAttendance);
-router.put("/:id", authorizeRole("Admin", "Manager"), updateAttendance);
+router.get("/", authorizeRole("Admin"), listAttendance);
+router.get("/:id", authorizeRole("Admin"), getAttendance);
+router.post("/", authorizeRole("Admin"), createAttendance);
+router.put("/:id", authorizeRole("Admin"), updateAttendance);
 router.delete("/:id", authorizeRole("Admin"), deleteAttendance);
 
 export default router;
