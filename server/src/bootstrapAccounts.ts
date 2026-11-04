@@ -40,6 +40,9 @@ export async function bootstrapDefaultAccounts() {
     `);
 
     for (const account of DEFAULT_ACCOUNTS) {
+      await client.query("SAVEPOINT default_account");
+
+      try {
       const bootstrapKey = `initial-account:${account.email}`;
       const bootstrapResult = await client.query<{ key: string }>(
         "SELECT key FROM application_bootstrap_records WHERE key = $1",
@@ -48,6 +51,7 @@ export async function bootstrapDefaultAccounts() {
       const isFirstProvision = bootstrapResult.rows.length === 0;
 
       if (!isFirstProvision) {
+        await client.query("RELEASE SAVEPOINT default_account");
         continue;
       }
 
@@ -136,6 +140,11 @@ export async function bootstrapDefaultAccounts() {
         "INSERT INTO application_bootstrap_records (key) VALUES ($1)",
         [bootstrapKey],
       );
+      await client.query("RELEASE SAVEPOINT default_account");
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT default_account");
+        console.error(`Default ${account.role} account bootstrap failed:`, error);
+      }
     }
 
     await client.query("COMMIT");
