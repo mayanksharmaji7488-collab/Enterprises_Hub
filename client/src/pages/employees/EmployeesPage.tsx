@@ -4,8 +4,9 @@ import { Eye, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
 import DashboardLayout from "../../components/layout/DashboardLayout";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
+import API_BASE_URL from "../../config/api";
 
-const API_URL = "http://localhost:5000/api/employees";
+const API_URL = `${API_BASE_URL}/employees`;
 const CREATE_DEPARTMENT_VALUE = "__create_new_department__";
 
 type EmployeeStatus = "Active" | "Inactive";

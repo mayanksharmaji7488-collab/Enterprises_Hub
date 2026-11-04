@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
+import API_BASE_URL from "../../../config/api";
 
 export interface ProductServiceOption {
   id: number;
@@ -150,7 +151,7 @@ export default function InvoiceItemFormModal({
     const fetchInventoryStock = async () => {
       try {
         const token = localStorage.getItem("token");
-        const res = await fetch("http://localhost:5000/api/inventory", {
+        const res = await fetch(`${API_BASE_URL}/inventory`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const data = await res.json();

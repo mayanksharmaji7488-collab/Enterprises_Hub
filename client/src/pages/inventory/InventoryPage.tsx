@@ -32,6 +32,7 @@ import SupplierViewModal from "./components/SupplierViewModal";
 import UpdateReorderLevelModal, {
   type InventoryItemSummary,
 } from "./components/UpdateReorderLevelModal";
+import API_BASE_URL from "../../config/api";
 
 export type InventoryItem = {
   id: number;
@@ -78,8 +79,6 @@ type TabType = "items" | "movements" | "suppliers";
 type StockFilter = "all" | "in_stock" | "low_stock" | "out_of_stock";
 type MovementFilter = "all" | "Stock In" | "Stock Out" | "Adjustment";
 type SupplierFilter = "all" | "Active" | "Inactive";
-
-const API_BASE_URL = "http://localhost:5000/api";
 
 export default function InventoryPage() {
   const [activeTab, setActiveTab] = useState<TabType>("items");

@@ -1,6 +1,7 @@
 import { AlertTriangle, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import type { InventoryItemSummary } from "./UpdateReorderLevelModal";
+import API_BASE_URL from "../../../config/api";
 
 type DeleteInventoryItemModalProps = {
   open: boolean;
@@ -8,8 +9,6 @@ type DeleteInventoryItemModalProps = {
   onClose: () => void;
   onSuccess: () => void;
 };
-
-const API_BASE_URL = "http://localhost:5000/api";
 
 export default function DeleteInventoryItemModal({
   open,

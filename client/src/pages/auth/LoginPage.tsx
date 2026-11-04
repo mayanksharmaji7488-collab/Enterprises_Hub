@@ -8,6 +8,7 @@ import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
 import Logo from "../../components/ui/Logo";
+import API_BASE_URL from "../../config/api";
 
 type UserRole = "Admin" | "Manager" | "Employee";
 
@@ -86,7 +87,7 @@ export default function LoginPage() {
       setLoading(true);
 
       const response = await axios.post(
-        "http://localhost:5000/api/auth/login",
+        `${API_BASE_URL}/auth/login`,
         {
           email: email.trim(),
           password,

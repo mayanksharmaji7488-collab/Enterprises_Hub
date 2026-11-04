@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
+import API_BASE_URL from "../config/api";
 
 interface StoredUser {
   id: number;
@@ -33,7 +34,7 @@ const ProtectedRoute = () => {
       }
 
       try {
-        const response = await axios.get("http://localhost:5000/api/auth/me", {
+        const response = await axios.get(`${API_BASE_URL}/auth/me`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const verifiedUser = response.data?.user as StoredUser | undefined;

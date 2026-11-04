@@ -22,6 +22,7 @@ import {
   type AccentColor,
   type ThemeMode,
 } from "../../components/ThemeProvider";
+import API_BASE_URL from "../../config/api";
 
 interface UserProfile {
   id: number;
@@ -100,7 +101,7 @@ export default function SettingsPage() {
     setSuccess("");
 
     try {
-      const response = await fetch("/api/auth/me", {
+      const response = await fetch(`${API_BASE_URL}/auth/me`, {
         headers: getAuthHeaders(),
       });
 
@@ -178,7 +179,7 @@ export default function SettingsPage() {
     setSuccess("");
 
     try {
-      const response = await fetch("/api/auth/me", {
+      const response = await fetch(`${API_BASE_URL}/auth/me`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -263,7 +264,7 @@ export default function SettingsPage() {
     setPasswordLoading(true);
 
     try {
-      const response = await fetch("/api/auth/change-password", {
+      const response = await fetch(`${API_BASE_URL}/auth/change-password`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",

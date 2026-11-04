@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import DashboardLayout from "../../components/layout/DashboardLayout";
+import API_BASE_URL from "../../config/api";
 
 interface AnalyticsSummary {
   total_revenue: string | number;
@@ -233,7 +234,7 @@ export default function AnalyticsPage() {
         to: toDate,
       });
 
-      const response = await fetch(`/api/analytics?${query.toString()}`, {
+      const response = await fetch(`${API_BASE_URL}/analytics?${query.toString()}`, {
         headers: {
           ...getAuthHeaders(),
         },

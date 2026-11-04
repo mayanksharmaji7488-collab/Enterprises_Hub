@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import API_BASE_URL from "../../../config/api";
 
 type InventoryProduct = {
   id: number;
@@ -17,8 +18,6 @@ type InventoryItemFormModalProps = {
   onClose: () => void;
   onSuccess: () => void;
 };
-
-const API_BASE_URL = "http://localhost:5000/api";
 
 export default function InventoryItemFormModal({
   open,

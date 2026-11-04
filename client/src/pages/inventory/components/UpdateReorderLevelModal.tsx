@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import API_BASE_URL from "../../../config/api";
 
 export type InventoryItemSummary = {
   id: number;
@@ -17,8 +18,6 @@ type UpdateReorderLevelModalProps = {
   onClose: () => void;
   onSuccess: () => void;
 };
-
-const API_BASE_URL = "http://localhost:5000/api";
 
 export default function UpdateReorderLevelModal({
   open,

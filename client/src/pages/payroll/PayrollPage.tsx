@@ -12,8 +12,9 @@ import DashboardLayout from "../../components/layout/DashboardLayout";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
+import API_BASE_URL from "../../config/api";
 
-const API_URL = "http://localhost:5000/api/payroll";
+const API_URL = `${API_BASE_URL}/payroll`;
 
 type PayrollStatus = "Draft" | "Processed" | "Paid";
 

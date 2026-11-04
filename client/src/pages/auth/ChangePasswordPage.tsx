@@ -7,6 +7,7 @@ import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
 import Logo from "../../components/ui/Logo";
+import API_BASE_URL from "../../config/api";
 
 const getErrorMessage = (error: unknown) => {
   if (axios.isAxiosError(error)) {
@@ -46,7 +47,7 @@ export default function ChangePasswordPage() {
     try {
       setIsSubmitting(true);
       await axios.patch(
-        "http://localhost:5000/api/auth/change-password",
+        `${API_BASE_URL}/auth/change-password`,
         { currentPassword, newPassword },
         {
           headers: {

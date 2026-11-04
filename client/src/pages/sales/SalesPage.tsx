@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import DashboardLayout from "../../components/layout/DashboardLayout";
+import API_BASE_URL from "../../config/api";
 
 import ProductServiceFormModal, {
   type ProductService,
@@ -306,7 +307,7 @@ export default function SalesPage() {
       setProductError("");
 
       const response = await fetch(
-        "/api/products-services",
+        `${API_BASE_URL}/products-services`,
         {
           headers: getAuthHeaders(),
         }
@@ -348,7 +349,7 @@ export default function SalesPage() {
       setCustomerError("");
 
       const response = await fetch(
-        "/api/customers",
+        `${API_BASE_URL}/customers`,
         {
           headers: getAuthHeaders(),
         }
@@ -390,7 +391,7 @@ export default function SalesPage() {
       setInvoiceError("");
 
       const response = await fetch(
-        "/api/invoices",
+        `${API_BASE_URL}/invoices`,
         {
           headers: getAuthHeaders(),
         }
@@ -439,7 +440,7 @@ const fetchInvoiceItems = async (invoiceId: number) => {
     setInvoiceItemError("");
 
     const response = await fetch(
-      `/api/invoice-items/invoice/${invoiceId}`,
+      `${API_BASE_URL}/invoice-items/invoice/${invoiceId}`,
       {
         headers: getAuthHeaders(),
       }
@@ -480,7 +481,7 @@ const fetchInvoicePayments = async (invoiceId: number) => {
     setInvoicePaymentError("");
 
     const response = await fetch(
-      `/api/payments/invoice/${invoiceId}`,
+      `${API_BASE_URL}/payments/invoice/${invoiceId}`,
       {
         headers: getAuthHeaders(),
       }
@@ -514,7 +515,7 @@ const fetchInvoicePayments = async (invoiceId: number) => {
 const refreshInvoice = async (invoiceId: number) => {
   try {
     const response = await fetch(
-      `/api/invoices/${invoiceId}`,
+      `${API_BASE_URL}/invoices/${invoiceId}`,
       {
         headers: getAuthHeaders(),
       }
@@ -886,8 +887,8 @@ const refreshInvoice = async (invoiceId: number) => {
           Boolean(editingCustomer);
 
         const url = isEditing
-          ? `/api/customers/${editingCustomer?.id}`
-          : "/api/customers";
+          ? `${API_BASE_URL}/customers/${editingCustomer?.id}`
+          : `${API_BASE_URL}/customers`;
 
         const response = await fetch(
           url,
@@ -1008,7 +1009,7 @@ const refreshInvoice = async (invoiceId: number) => {
         setCustomerDeleteError("");
 
         const response = await fetch(
-          `/api/customers/${deleteCustomer.id}`,
+          `${API_BASE_URL}/customers/${deleteCustomer.id}`,
           {
             method: "DELETE",
             headers: getAuthHeaders(),
@@ -1129,8 +1130,8 @@ const refreshInvoice = async (invoiceId: number) => {
         Boolean(editingItem);
 
       const url = isEditing
-        ? `/api/products-services/${editingItem?.id}`
-        : "/api/products-services";
+        ? `${API_BASE_URL}/products-services/${editingItem?.id}`
+        : `${API_BASE_URL}/products-services`;
 
       const response = await fetch(
         url,
@@ -1239,7 +1240,7 @@ const refreshInvoice = async (invoiceId: number) => {
       setDeleteError("");
 
       const response = await fetch(
-        `/api/products-services/${deleteItem.id}`,
+        `${API_BASE_URL}/products-services/${deleteItem.id}`,
         {
           method: "DELETE",
           headers: getAuthHeaders(),
@@ -1369,8 +1370,8 @@ const refreshInvoice = async (invoiceId: number) => {
       const isEditing = Boolean(editingInvoice);
 
       const url = isEditing
-        ? `/api/invoices/${editingInvoice?.id}`
-        : "/api/invoices";
+        ? `${API_BASE_URL}/invoices/${editingInvoice?.id}`
+        : `${API_BASE_URL}/invoices`;
 
       const response = await fetch(url, {
         method: isEditing ? "PUT" : "POST",
@@ -1470,7 +1471,7 @@ const refreshInvoice = async (invoiceId: number) => {
       setInvoiceDeleteError("");
 
       const response = await fetch(
-        `/api/invoices/${deleteInvoice.id}`,
+        `${API_BASE_URL}/invoices/${deleteInvoice.id}`,
         {
           method: "DELETE",
           headers: getAuthHeaders(),
@@ -1562,7 +1563,7 @@ const handleCreateInvoiceItem = async (data: {
 
   try {
     const response = await fetch(
-      "/api/invoice-items",
+      `${API_BASE_URL}/invoice-items`,
       {
         method: "POST",
         headers: {
@@ -1630,7 +1631,7 @@ const handleDeleteInvoiceItem = async (
 
   try {
     const response = await fetch(
-      `/api/invoice-items/${item.id}`,
+      `${API_BASE_URL}/invoice-items/${item.id}`,
       {
         method: "DELETE",
         headers: getAuthHeaders(),
@@ -1691,7 +1692,7 @@ const handleUpdateInvoiceItem = async (data: {
 
   try {
     const response = await fetch(
-      `/api/invoice-items/${selectedInvoiceItem.id}`,
+      `${API_BASE_URL}/invoice-items/${selectedInvoiceItem.id}`,
       {
         method: "PUT",
         headers: {
@@ -1785,8 +1786,8 @@ const handleUpdateInvoiceItem = async (data: {
 
       const isEditing = Boolean(selectedPayment);
       const url = isEditing
-        ? `/api/payments/${selectedPayment?.id}`
-        : "/api/payments";
+        ? `${API_BASE_URL}/payments/${selectedPayment?.id}`
+        : `${API_BASE_URL}/payments`;
 
       const response = await fetch(url, {
         method: isEditing ? "PUT" : "POST",
@@ -1850,7 +1851,7 @@ const handleUpdateInvoiceItem = async (data: {
       setPaymentDeleteError("");
 
       const response = await fetch(
-        `/api/payments/${deletePayment.id}`,
+        `${API_BASE_URL}/payments/${deletePayment.id}`,
         {
           method: "DELETE",
           headers: getAuthHeaders(),

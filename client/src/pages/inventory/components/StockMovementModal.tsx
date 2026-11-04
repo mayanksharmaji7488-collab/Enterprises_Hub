@@ -1,5 +1,6 @@
 import { ArrowDownLeft, ArrowUpRight, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import API_BASE_URL from "../../../config/api";
 
 export type SupplierOption = {
   id: number;
@@ -27,8 +28,6 @@ type StockMovementModalProps = {
   onClose: () => void;
   onSuccess: () => void;
 };
-
-const API_BASE_URL = "http://localhost:5000/api";
 
 export default function StockMovementModal({
   open,

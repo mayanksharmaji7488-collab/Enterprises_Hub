@@ -1,6 +1,7 @@
 import { Trash2, X } from "lucide-react";
 import { useState } from "react";
 import type { Supplier } from "./SupplierFormModal";
+import API_BASE_URL from "../../../config/api";
 
 type DeleteSupplierModalProps = {
   open: boolean;
@@ -8,8 +9,6 @@ type DeleteSupplierModalProps = {
   onClose: () => void;
   onSuccess: () => void;
 };
-
-const API_BASE_URL = "http://localhost:5000/api";
 
 export default function DeleteSupplierModal({
   open,
