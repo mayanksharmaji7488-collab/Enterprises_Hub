@@ -14,6 +14,7 @@ import invoiceItemRoutes from "./routes/invoiceItems";
 import inventoryRoutes from "./routes/inventory";
 import analyticsRoutes from "./routes/analytics";
 import { authenticateToken, AuthRequest } from "./middleware/auth";
+import { bootstrapDefaultAccounts } from "./bootstrapAccounts";
 
 dotenv.config();
 
@@ -101,8 +102,16 @@ app.get(
   }
 );
 
-app.listen(PORT, () => {
-  console.log(
-    `EnterpriseHub API running on http://localhost:${PORT}`
-  );
-});
+async function startServer() {
+  try {
+    await bootstrapDefaultAccounts();
+  } catch (error) {
+    console.error("Default account bootstrap failed:", error);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`EnterpriseHub API running on http://localhost:${PORT}`);
+  });
+}
+
+void startServer();
