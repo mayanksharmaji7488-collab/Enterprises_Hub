@@ -1,0 +1,7 @@
+
+> server@1.0.0 start
+> node dist/server.js
+
+◇ injected env (7) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+◇ injected env (0) from .env // tip: ◈ secrets for agents [www.dotenvx.com]
+EnterpriseHub API running on http://localhost:5000
