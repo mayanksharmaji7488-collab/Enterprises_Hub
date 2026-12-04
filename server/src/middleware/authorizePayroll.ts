@@ -1,6 +1,6 @@
 import { Response, NextFunction } from "express";
-import pool from "../db";
 import { AuthRequest } from "./auth";
+import { EmployeeModel, UserModel } from "../schemas";
 
 const isFinanceDepartment = (department: string | null) =>
   department?.trim().toLowerCase() === "finance";
@@ -16,22 +16,28 @@ const getPayrollUser = async (req: AuthRequest) => {
     return null;
   }
 
-  const result = await pool.query<{ role: string; department: string | null }>(
-    `SELECT roles.name AS role, employees.department
-     FROM users
-     JOIN roles ON roles.id = users.role_id
-     LEFT JOIN employees ON employees.user_id = users.id
-     WHERE users.id = $1`,
-    [req.user.userId],
-  );
+  const user = await UserModel.findById(req.user.userId)
+    .populate("role_id", "name")
+    .lean<any>();
 
-  return result.rows[0] || null;
+  if (!user || !user.role_id) {
+    return null;
+  }
+
+  const employee = await EmployeeModel.findOne({ user_id: user._id })
+    .select("department")
+    .lean();
+
+  return {
+    role: user.role_id.name,
+    department: employee?.department ?? null,
+  };
 };
 
 export const authorizePayrollManagement = async (
   req: AuthRequest,
   res: Response,
-  next: NextFunction,
+  next: NextFunction
 ) => {
   try {
     const user = await getPayrollUser(req);
@@ -57,7 +63,7 @@ export const authorizePayrollManagement = async (
 export const authorizeOwnFinancePayroll = async (
   req: AuthRequest,
   res: Response,
-  next: NextFunction,
+  next: NextFunction
 ) => {
   try {
     const user = await getPayrollUser(req);
@@ -80,7 +86,7 @@ export const authorizeOwnFinancePayroll = async (
 export const authorizePayrollWrite = async (
   req: AuthRequest,
   res: Response,
-  next: NextFunction,
+  next: NextFunction
 ) => {
   try {
     const user = await getPayrollUser(req);

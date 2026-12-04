@@ -1,5 +1,6 @@
 
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 
 import {
   createCustomer as createCustomerModel,
@@ -10,15 +11,8 @@ import {
   CustomerStatus,
 } from "../models/customerModel";
 
-const isValidId = (value: string | string[]) => {
-  if (Array.isArray(value)) {
-    return false;
-  }
-
-  const id = Number(value);
-
-  return Number.isInteger(id) && id > 0;
-};
+const isValidId = (value: string | string[]): value is string =>
+  isValidObjectId(value);
 
 const isValidStatus = (
   value: unknown
@@ -79,7 +73,7 @@ export const getById = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
     const result = await getCustomerById(id);
 
     if (result.rows.length === 0) {
@@ -157,7 +151,7 @@ export const create = async (
   } catch (error: any) {
     console.error("Create customer error:", error);
 
-    if (error?.code === "23505") {
+    if (isDuplicateKeyError(error)) {
       return res.status(409).json({
         success: false,
         message: "Customer code already exists.",
@@ -187,7 +181,7 @@ export const update = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const {
       customer_code,
@@ -254,7 +248,7 @@ export const update = async (
   } catch (error: any) {
     console.error("Update customer error:", error);
 
-    if (error?.code === "23505") {
+    if (isDuplicateKeyError(error)) {
       return res.status(409).json({
         success: false,
         message: "Customer code already exists.",
@@ -284,7 +278,7 @@ export const remove = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
     const result = await deleteCustomerModel(id);
 
     if (result.rows.length === 0) {
@@ -301,7 +295,7 @@ export const remove = async (
   } catch (error: any) {
     console.error("Delete customer error:", error);
 
-    if (error?.code === "23503") {
+    if (error?.code === "FOREIGN_KEY_VIOLATION" || error?.code === "23503") {
       return res.status(409).json({
         success: false,
         message:

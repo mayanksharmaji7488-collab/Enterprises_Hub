@@ -1,8 +1,18 @@
-import pool from "../db";
-import type { PoolClient } from "pg";
+import { isValidObjectId, runInTransaction, toObjectId } from "../db";
+import {
+  AttendanceModel,
+  CounterModel,
+  DepartmentModel,
+  EmployeeModel,
+  PayrollModel,
+  RoleModel,
+  UserModel,
+  serializeDoc,
+  serializeId,
+} from "../schemas";
 
 export interface EmployeeInput {
-  user_id: number | null;
+  user_id: string | null;
   employee_code: string;
   first_name: string;
   last_name: string;
@@ -17,444 +27,314 @@ export interface EmployeeInput {
 
 export type ProvisionedAccountRole = "Employee" | "Manager";
 
-export interface ProvisionedEmployeeInput extends Omit<
-  EmployeeInput,
-  "user_id" | "employee_code" | "email"
-> {
+export interface ProvisionedEmployeeInput
+  extends Omit<EmployeeInput, "user_id" | "employee_code" | "email"> {
   role: ProvisionedAccountRole;
   password_hash: string;
 }
 
-const employeeColumns = `
-  id,
-  user_id,
-  employee_code,
-  first_name,
-  last_name,
-  email,
-  phone,
-  department,
-  position,
-  joining_date,
-  salary,
-  status,
-  created_at,
-  updated_at
-`;
-
-export const getEmployees = async () => {
-  return pool.query(
-    `SELECT employees.*, roles.name AS role
-     FROM employees
-     LEFT JOIN users ON users.id = employees.user_id
-     LEFT JOIN roles ON roles.id = users.role_id
-     ORDER BY employees.created_at DESC, employees.id DESC`,
-  );
-};
-
-export const getEmployeeById = async (id: number) => {
-  return pool.query(
-    `SELECT employees.*, roles.name AS role
-     FROM employees
-     LEFT JOIN users ON users.id = employees.user_id
-     LEFT JOIN roles ON roles.id = users.role_id
-     WHERE employees.id = $1`,
-    [id],
-  );
-};
-
-export const getDepartments = async () => {
-  return pool.query<{ name: string }>(
-    `SELECT name
-     FROM departments
-     ORDER BY LOWER(name), name`,
-  );
-};
-
-export const createDepartment = async (name: string) => {
-  return pool.query<{ name: string }>(
-    `INSERT INTO departments (name)
-     VALUES ($1)
-     RETURNING name`,
-    [name],
-  );
-};
-
-export const createEmployee = async (employee: EmployeeInput) => {
-  return pool.query(
-    `INSERT INTO employees (
-      user_id,
-      employee_code,
-      first_name,
-      last_name,
-      email,
-      phone,
-      department,
-      position,
-      joining_date,
-      salary,
-      status
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-    RETURNING ${employeeColumns}`,
-    [
-      employee.user_id,
-      employee.employee_code,
-      employee.first_name,
-      employee.last_name,
-      employee.email,
-      employee.phone,
-      employee.department,
-      employee.position,
-      employee.joining_date,
-      employee.salary,
-      employee.status,
-    ],
-  );
-};
-
-const ACCOUNT_IDENTIFIER_LOCK = 214582039;
-const COMPANY_EMAIL_DOMAIN = "eh.ac.in";
-
-const getMaximumSuffix = async (
-  client: PoolClient,
-  query: string,
-  pattern: string,
-) => {
-  const result = await client.query<{ max_suffix: string | number }>(query, [
-    pattern,
-  ]);
-
-  return Number(result.rows[0]?.max_suffix || 0);
-};
-
-const getNextProvisioningIdentifiers = async (
-  client: PoolClient,
-  role: ProvisionedAccountRole,
-) => {
-  await client.query("SELECT pg_advisory_xact_lock($1)", [
-    ACCOUNT_IDENTIFIER_LOCK,
-  ]);
-
-  const nextEmployeeCodeSuffix =
-    (await getMaximumSuffix(
-      client,
-      `SELECT COALESCE(MAX((regexp_match(employee_code, $1))[1]::integer), 0) AS max_suffix
-       FROM employees
-       WHERE employee_code ~ $1`,
-      "^EH_EMP_([0-9]+)$",
-    )) + 1;
-
-  const emailPrefix = role === "Manager" ? "manager" : "employee";
-  const nextEmailSuffix =
-    (await getMaximumSuffix(
-      client,
-      `SELECT COALESCE(MAX((regexp_match(alias, $1))[1]::integer), 0) AS max_suffix
-       FROM (
-         SELECT LOWER(email) AS alias FROM users
-         UNION ALL
-         SELECT LOWER(email) AS alias FROM employees
-       ) AS existing_aliases
-       WHERE alias ~ $1`,
-      `^${emailPrefix}([0-9]+)@eh\\.ac\\.in$`,
-    )) + 1;
-
+const serializeEmployee = (doc: Record<string, any>, role: string | null = null) => {
+  const serialized = serializeDoc(doc)!;
   return {
-    employee_code: `EH_EMP_${String(nextEmployeeCodeSuffix).padStart(3, "0")}`,
-    email: `${emailPrefix}${String(nextEmailSuffix).padStart(3, "0")}@${COMPANY_EMAIL_DOMAIN}`,
+    ...serialized,
+    user_id: serializeId(serialized.user_id),
+    ...(role !== undefined ? { role } : {}),
   };
 };
 
+const attachRolesToEmployees = async (docs: Record<string, any>[]) => {
+  const userIds = docs
+    .map((doc) => doc.user_id)
+    .filter((id): id is NonNullable<typeof id> => id !== null && id !== undefined);
+
+  const roleByUserId = new Map<string, string>();
+  if (userIds.length > 0) {
+    const users = await UserModel.find({ _id: { $in: userIds } })
+      .populate("role_id", "name")
+      .lean<any[]>();
+    for (const user of users) {
+      if (user.role_id?.name) {
+        roleByUserId.set(String(user._id), user.role_id.name);
+      }
+    }
+  }
+
+  return docs.map((doc) => {
+    const uid = doc.user_id ? String(doc.user_id) : null;
+    return serializeEmployee(doc, uid ? roleByUserId.get(uid) ?? null : null);
+  });
+};
+
+export const getEmployees = async () => {
+  const docs = await EmployeeModel.find()
+    .sort({ created_at: -1, _id: -1 })
+    .lean();
+
+  return {
+    rows: await attachRolesToEmployees(docs),
+  };
+};
+
+export const getEmployeeById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await EmployeeModel.findById(id).lean();
+  if (!doc) {
+    return { rows: [] };
+  }
+
+  return {
+    rows: await attachRolesToEmployees([doc]),
+  };
+};
+
+export const getDepartments = async () => {
+  const docs = await DepartmentModel.find()
+    .select("name")
+    .sort({ normalized_name: 1, name: 1 })
+    .lean();
+
+  return {
+    rows: docs.map((doc) => ({ name: doc.name })),
+  };
+};
+
+export const createDepartment = async (name: string) => {
+  const trimmed = name.trim();
+  const created = await DepartmentModel.create({
+    name: trimmed,
+    normalized_name: trimmed.toLowerCase(),
+  });
+
+  return {
+    rows: [{ name: created.name }],
+  };
+};
+
+export const createEmployee = async (employee: EmployeeInput) => {
+  const created = await EmployeeModel.create({
+    user_id: employee.user_id ? toObjectId(employee.user_id) : null,
+    employee_code: employee.employee_code,
+    first_name: employee.first_name,
+    last_name: employee.last_name,
+    email: employee.email.trim().toLowerCase(),
+    phone: employee.phone,
+    department: employee.department,
+    position: employee.position,
+    joining_date: employee.joining_date,
+    salary: employee.salary,
+    status: employee.status,
+  });
+
+  return {
+    rows: [serializeEmployee(created.toJSON())],
+  };
+};
+
+const COMPANY_EMAIL_DOMAIN = "eh.ac.in";
+
 export const createProvisionedEmployee = async (
-  employee: ProvisionedEmployeeInput,
+  employee: ProvisionedEmployeeInput
 ) => {
-  const client = await pool.connect();
-  let transactionStarted = false;
-
-  try {
-    await client.query("BEGIN");
-    transactionStarted = true;
-
-    const roleResult = await client.query<{ id: number; name: string }>(
-      `SELECT id, name
-       FROM roles
-       WHERE name = $1`,
-      [employee.role],
-    );
-
-    const role = roleResult.rows[0];
+  return runInTransaction(async (session) => {
+    const role = await RoleModel.findOne({ name: employee.role })
+      .session(session)
+      .lean();
 
     if (!role) {
       throw new Error(`Required role ${employee.role} does not exist.`);
     }
 
-    const identifiers = await getNextProvisioningIdentifiers(
-      client,
-      employee.role,
+    const empCounter = await CounterModel.findOneAndUpdate(
+      { _id: "employee_code" },
+      { $inc: { seq: 1 } },
+      { upsert: true, new: true, session }
     );
+
+    const emailPrefix = employee.role === "Manager" ? "manager" : "employee";
+    const emailCounter = await CounterModel.findOneAndUpdate(
+      { _id: `email_${emailPrefix}` },
+      { $inc: { seq: 1 } },
+      { upsert: true, new: true, session }
+    );
+
+    const employeeCode = `EH_EMP_${String(empCounter.seq).padStart(3, "0")}`;
+    const generatedEmail = `${emailPrefix}${String(emailCounter.seq).padStart(
+      3,
+      "0"
+    )}@${COMPANY_EMAIL_DOMAIN}`;
+
     const accountName = `${employee.first_name} ${employee.last_name}`.trim();
 
-    const userResult = await client.query<{
-      id: number;
-      name: string;
-      email: string;
-    }>(
-      `INSERT INTO users (
-         name,
-         email,
-         password_hash,
-         role_id,
-         must_change_password
-       )
-       VALUES ($1, $2, $3, $4, TRUE)
-       RETURNING id, name, email`,
-      [accountName, identifiers.email, employee.password_hash, role.id],
-    );
-
-    const user = userResult.rows[0];
-
-    const employeeResult = await client.query(
-      `INSERT INTO employees (
-         user_id,
-         employee_code,
-         first_name,
-         last_name,
-         email,
-         phone,
-         department,
-         position,
-         joining_date,
-         salary,
-         status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-       RETURNING ${employeeColumns}`,
+    const [createdUser] = await UserModel.create(
       [
-        user.id,
-        identifiers.employee_code,
-        employee.first_name,
-        employee.last_name,
-        identifiers.email,
-        employee.phone,
-        employee.department,
-        employee.position,
-        employee.joining_date,
-        employee.salary,
-        employee.status,
+        {
+          name: accountName,
+          email: generatedEmail,
+          password_hash: employee.password_hash,
+          role_id: role._id,
+          must_change_password: true,
+        },
       ],
+      { session }
     );
 
-    await client.query("COMMIT");
-    transactionStarted = false;
+    const [createdEmployee] = await EmployeeModel.create(
+      [
+        {
+          user_id: createdUser._id,
+          employee_code: employeeCode,
+          first_name: employee.first_name,
+          last_name: employee.last_name,
+          email: generatedEmail,
+          phone: employee.phone,
+          department: employee.department,
+          position: employee.position,
+          joining_date: employee.joining_date,
+          salary: employee.salary,
+          status: employee.status,
+        },
+      ],
+      { session }
+    );
 
     return {
-      employee: employeeResult.rows[0],
+      employee: serializeEmployee(createdEmployee.toJSON(), role.name),
       account: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
+        id: String(createdUser._id),
+        name: createdUser.name,
+        email: createdUser.email,
         role: role.name,
         must_change_password: true,
       },
     };
-  } catch (error) {
-    if (transactionStarted) {
-      await client.query("ROLLBACK");
-    }
-
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 };
 
 export const createAccountForExistingEmployee = async (
-  employeeId: number,
+  employeeId: string,
   roleName: ProvisionedAccountRole,
-  passwordHash: string,
+  passwordHash: string
 ) => {
-  const client = await pool.connect();
-  let transactionStarted = false;
+  if (!isValidObjectId(employeeId)) {
+    throw new Error("EMPLOYEE_NOT_FOUND");
+  }
 
-  try {
-    await client.query("BEGIN");
-    transactionStarted = true;
-
-    // Lock the existing employee to prevent concurrent account creation.
-    const employeeResult = await client.query<{
-      id: number;
-      user_id: number | null;
-      first_name: string;
-      last_name: string;
-      email: string;
-    }>(
-      `SELECT id, user_id, first_name, last_name, email
-       FROM employees
-       WHERE id = $1
-       FOR UPDATE`,
-      [employeeId],
-    );
-
-    const employee = employeeResult.rows[0];
+  return runInTransaction(async (session) => {
+    const employee = await EmployeeModel.findById(employeeId)
+      .session(session)
+      .lean();
 
     if (!employee) {
       throw new Error("EMPLOYEE_NOT_FOUND");
     }
 
-    if (employee.user_id !== null) {
+    if (employee.user_id !== null && employee.user_id !== undefined) {
       throw new Error("EMPLOYEE_ACCOUNT_ALREADY_LINKED");
     }
 
-    const roleResult = await client.query<{
-      id: number;
-      name: string;
-    }>(
-      `SELECT id, name
-       FROM roles
-       WHERE name = $1`,
-      [roleName],
-    );
-
-    const role = roleResult.rows[0];
+    const role = await RoleModel.findOne({ name: roleName })
+      .session(session)
+      .lean();
 
     if (!role) {
       throw new Error("ROLE_NOT_FOUND");
     }
 
     const email = employee.email.trim().toLowerCase();
-
     if (!email) {
       throw new Error("EMPLOYEE_EMAIL_MISSING");
     }
 
-    // Do not take over an email already assigned to another user.
-    const existingUser = await client.query(
-      `SELECT id
-       FROM users
-       WHERE LOWER(email) = $1`,
-      [email],
-    );
+    const existingUser = await UserModel.findOne({ email })
+      .select("_id")
+      .session(session)
+      .lean();
 
-    if (existingUser.rows.length > 0) {
+    if (existingUser) {
       throw new Error("LOGIN_EMAIL_ALREADY_EXISTS");
     }
 
     const accountName = `${employee.first_name} ${employee.last_name}`.trim();
 
-    const userResult = await client.query<{
-      id: number;
-      name: string;
-      email: string;
-    }>(
-      `INSERT INTO users (
-         name,
-         email,
-         password_hash,
-         role_id,
-         must_change_password
-       )
-       VALUES ($1, $2, $3, $4, TRUE)
-       RETURNING id, name, email`,
-      [accountName, email, passwordHash, role.id],
+    const [createdUser] = await UserModel.create(
+      [
+        {
+          name: accountName,
+          email,
+          password_hash: passwordHash,
+          role_id: role._id,
+          must_change_password: true,
+        },
+      ],
+      { session }
     );
 
-    const user = userResult.rows[0];
+    const updatedEmployee = await EmployeeModel.findOneAndUpdate(
+      { _id: employeeId, user_id: null },
+      { user_id: createdUser._id },
+      { new: true, session }
+    ).lean();
 
-    const updatedEmployee = await client.query(
-      `UPDATE employees
-       SET user_id = $1,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2
-         AND user_id IS NULL
-       RETURNING ${employeeColumns}`,
-      [user.id, employeeId],
-    );
-
-    if (updatedEmployee.rows.length === 0) {
+    if (!updatedEmployee) {
       throw new Error("EMPLOYEE_ACCOUNT_LINK_FAILED");
     }
 
-    await client.query("COMMIT");
-    transactionStarted = false;
-
     return {
-      employee: updatedEmployee.rows[0],
+      employee: serializeEmployee(updatedEmployee, role.name),
       account: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
+        id: String(createdUser._id),
+        name: createdUser.name,
+        email: createdUser.email,
         role: role.name,
         must_change_password: true,
       },
     };
-  } catch (error) {
-    if (transactionStarted) {
-      await client.query("ROLLBACK");
-    }
-
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 };
 
-export const updateEmployee = async (id: number, employee: EmployeeInput) => {
-  return pool.query(
-    `UPDATE employees
-     SET
-       user_id = $1,
-       employee_code = $2,
-       first_name = $3,
-       last_name = $4,
-       email = $5,
-       phone = $6,
-       department = $7,
-       position = $8,
-       joining_date = $9,
-       salary = $10,
-       status = $11,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $12
-     RETURNING ${employeeColumns}`,
-    [
-      employee.user_id,
-      employee.employee_code,
-      employee.first_name,
-      employee.last_name,
-      employee.email,
-      employee.phone,
-      employee.department,
-      employee.position,
-      employee.joining_date,
-      employee.salary,
-      employee.status,
-      id,
-    ],
-  );
+export const updateEmployee = async (id: string, employee: EmployeeInput) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const updated = await EmployeeModel.findByIdAndUpdate(
+    id,
+    {
+      user_id: employee.user_id ? toObjectId(employee.user_id) : null,
+      employee_code: employee.employee_code,
+      first_name: employee.first_name,
+      last_name: employee.last_name,
+      email: employee.email.trim().toLowerCase(),
+      phone: employee.phone,
+      department: employee.department,
+      position: employee.position,
+      joining_date: employee.joining_date,
+      salary: employee.salary,
+      status: employee.status,
+    },
+    { new: true, runValidators: true }
+  ).lean();
+
+  return {
+    rows: updated ? await attachRolesToEmployees([updated]) : [],
+  };
 };
 
 export const updateEmployeeAccountRole = async (
-  employeeId: number,
-  roleName: ProvisionedAccountRole,
+  employeeId: string,
+  roleName: ProvisionedAccountRole
 ) => {
-  const client = await pool.connect();
-  let transactionStarted = false;
+  if (!isValidObjectId(employeeId)) {
+    throw new Error("EMPLOYEE_NOT_FOUND");
+  }
 
-  try {
-    await client.query("BEGIN");
-    transactionStarted = true;
-
-    const employeeResult = await client.query<{
-      id: number;
-      user_id: number | null;
-    }>(
-      `SELECT id, user_id
-       FROM employees
-       WHERE id = $1
-       FOR UPDATE`,
-      [employeeId],
-    );
-    const employee = employeeResult.rows[0];
+  return runInTransaction(async (session) => {
+    const employee = await EmployeeModel.findById(employeeId)
+      .session(session)
+      .lean();
 
     if (!employee) {
       throw new Error("EMPLOYEE_NOT_FOUND");
@@ -464,43 +344,24 @@ export const updateEmployeeAccountRole = async (
       throw new Error("EMPLOYEE_ACCOUNT_NOT_LINKED");
     }
 
-    const roleResult = await client.query<{ id: number; name: string }>(
-      `SELECT id, name FROM roles WHERE name = $1`,
-      [roleName],
-    );
-    const role = roleResult.rows[0];
+    const role = await RoleModel.findOne({ name: roleName })
+      .session(session)
+      .lean();
 
     if (!role) {
       throw new Error("ROLE_NOT_FOUND");
     }
 
-    await client.query(
-      `UPDATE users
-       SET role_id = $1
-       WHERE id = $2`,
-      [role.id, employee.user_id],
+    await UserModel.findByIdAndUpdate(
+      employee.user_id,
+      { role_id: role._id },
+      { session }
     );
 
-    const updated = await client.query(
-      `SELECT employees.*, roles.name AS role
-       FROM employees
-       JOIN users ON users.id = employees.user_id
-       JOIN roles ON roles.id = users.role_id
-       WHERE employees.id = $1`,
-      [employeeId],
-    );
-
-    await client.query("COMMIT");
-    transactionStarted = false;
-    return updated;
-  } catch (error) {
-    if (transactionStarted) {
-      await client.query("ROLLBACK");
-    }
-    throw error;
-  } finally {
-    client.release();
-  }
+    return {
+      rows: [serializeEmployee(employee, role.name)],
+    };
+  });
 };
 
 export interface EmployeeDeletionDependencies {
@@ -508,23 +369,38 @@ export interface EmployeeDeletionDependencies {
   has_payroll_records: boolean;
 }
 
-export const getEmployeeDeletionDependencies = async (id: number) => {
-  return pool.query<EmployeeDeletionDependencies>(
-    `SELECT
-       EXISTS (
-         SELECT 1
-         FROM attendance_records
-         WHERE employee_id = $1
-       ) AS has_attendance_records,
-       EXISTS (
-         SELECT 1
-         FROM payroll_records
-         WHERE employee_id = $1
-       ) AS has_payroll_records`,
-    [id],
-  );
+export const getEmployeeDeletionDependencies = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return {
+      rows: [{ has_attendance_records: false, has_payroll_records: false }],
+    };
+  }
+
+  const [hasAttendance, hasPayroll] = await Promise.all([
+    AttendanceModel.exists({ employee_id: id }),
+    PayrollModel.exists({ employee_id: id }),
+  ]);
+
+  return {
+    rows: [
+      {
+        has_attendance_records: Boolean(hasAttendance),
+        has_payroll_records: Boolean(hasPayroll),
+      },
+    ],
+  };
 };
 
-export const deleteEmployee = async (id: number) => {
-  return pool.query("DELETE FROM employees WHERE id = $1 RETURNING id", [id]);
+export const deleteEmployee = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const deleted = await EmployeeModel.findByIdAndDelete(id)
+    .select("_id")
+    .lean();
+
+  return {
+    rows: deleted ? [{ id: String(deleted._id) }] : [],
+  };
 };

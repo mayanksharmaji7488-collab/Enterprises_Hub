@@ -1,10 +1,10 @@
-import pool from "../db";
-
-type QueryExecutor = Pick<typeof pool, "query">;
+import { ClientSession } from "mongoose";
+import { isValidObjectId, toObjectId } from "../db";
+import { InvoiceItemModel, serializeDoc, serializeId } from "../schemas";
 
 export interface InvoiceItemInput {
-  invoice_id: number;
-  product_service_id: number | null;
+  invoice_id: string;
+  product_service_id: string | null;
   item_name: string;
   description: string | null;
   quantity: number;
@@ -15,131 +15,125 @@ export interface InvoiceItemInput {
   line_total: number;
 }
 
-const invoiceItemColumns = `
-  id,
-  invoice_id,
-  product_service_id,
-  item_name,
-  description,
-  quantity,
-  unit_price,
-  discount_amount,
-  tax_rate,
-  tax_amount,
-  line_total,
-  created_at
-`;
+const serializeInvoiceItem = (doc: Record<string, any>) => {
+  const serialized = serializeDoc(doc)!;
+  return {
+    ...serialized,
+    invoice_id: serializeId(serialized.invoice_id)!,
+    product_service_id: serializeId(serialized.product_service_id),
+  };
+};
 
 export const listInvoiceItems = async () => {
-  return pool.query(
-    `SELECT ${invoiceItemColumns}
-     FROM invoice_items
-     ORDER BY created_at ASC, id ASC`
-  );
+  const docs = await InvoiceItemModel.find()
+    .sort({ created_at: 1, _id: 1 })
+    .lean();
+
+  return {
+    rows: docs.map(serializeInvoiceItem),
+  };
 };
 
-export const getInvoiceItemById = async (id: number) => {
-  return pool.query(
-    `SELECT ${invoiceItemColumns}
-     FROM invoice_items
-     WHERE id = $1`,
-    [id]
-  );
+export const getInvoiceItemById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await InvoiceItemModel.findById(id).lean();
+  return {
+    rows: doc ? [serializeInvoiceItem(doc)] : [],
+  };
 };
 
-export const getInvoiceItemsByInvoiceId = async (
-  invoiceId: number
-) => {
-  return pool.query(
-    `SELECT ${invoiceItemColumns}
-     FROM invoice_items
-     WHERE invoice_id = $1
-     ORDER BY created_at ASC, id ASC`,
-    [invoiceId]
-  );
+export const getInvoiceItemsByInvoiceId = async (invoiceId: string) => {
+  if (!isValidObjectId(invoiceId)) {
+    return { rows: [] };
+  }
+
+  const docs = await InvoiceItemModel.find({ invoice_id: invoiceId })
+    .sort({ created_at: 1, _id: 1 })
+    .lean();
+
+  return {
+    rows: docs.map(serializeInvoiceItem),
+  };
 };
 
 export const createInvoiceItem = async (
   item: InvoiceItemInput,
-  executor: QueryExecutor = pool,
+  session?: ClientSession
 ) => {
-  return executor.query(
-    `INSERT INTO invoice_items (
-      invoice_id,
-      product_service_id,
-      item_name,
-      description,
-      quantity,
-      unit_price,
-      discount_amount,
-      tax_rate,
-      tax_amount,
-      line_total
-    )
-    VALUES (
-      $1, $2, $3, $4, $5,
-      $6, $7, $8, $9, $10
-    )
-    RETURNING ${invoiceItemColumns}`,
+  const [created] = await InvoiceItemModel.create(
     [
-      item.invoice_id,
-      item.product_service_id,
-      item.item_name,
-      item.description,
-      item.quantity,
-      item.unit_price,
-      item.discount_amount,
-      item.tax_rate,
-      item.tax_amount,
-      item.line_total,
-    ]
+      {
+        invoice_id: toObjectId(item.invoice_id),
+        product_service_id: item.product_service_id
+          ? toObjectId(item.product_service_id)
+          : null,
+        item_name: item.item_name,
+        description: item.description,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        discount_amount: item.discount_amount,
+        tax_rate: item.tax_rate,
+        tax_amount: item.tax_amount,
+        line_total: item.line_total,
+      },
+    ],
+    { session }
   );
+
+  return {
+    rows: [serializeInvoiceItem(created.toJSON())],
+  };
 };
 
 export const updateInvoiceItem = async (
-  id: number,
+  id: string,
   item: InvoiceItemInput,
-  executor: QueryExecutor = pool,
+  session?: ClientSession
 ) => {
-  return executor.query(
-    `UPDATE invoice_items
-     SET
-       invoice_id = $1,
-       product_service_id = $2,
-       item_name = $3,
-       description = $4,
-       quantity = $5,
-       unit_price = $6,
-       discount_amount = $7,
-       tax_rate = $8,
-       tax_amount = $9,
-       line_total = $10
-     WHERE id = $11
-     RETURNING ${invoiceItemColumns}`,
-    [
-      item.invoice_id,
-      item.product_service_id,
-      item.item_name,
-      item.description,
-      item.quantity,
-      item.unit_price,
-      item.discount_amount,
-      item.tax_rate,
-      item.tax_amount,
-      item.line_total,
-      id,
-    ]
-  );
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const updated = await InvoiceItemModel.findByIdAndUpdate(
+    id,
+    {
+      invoice_id: toObjectId(item.invoice_id),
+      product_service_id: item.product_service_id
+        ? toObjectId(item.product_service_id)
+        : null,
+      item_name: item.item_name,
+      description: item.description,
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      discount_amount: item.discount_amount,
+      tax_rate: item.tax_rate,
+      tax_amount: item.tax_amount,
+      line_total: item.line_total,
+    },
+    { new: true, runValidators: true, session }
+  ).lean();
+
+  return {
+    rows: updated ? [serializeInvoiceItem(updated)] : [],
+  };
 };
 
 export const deleteInvoiceItem = async (
-  id: number,
-  executor: QueryExecutor = pool,
+  id: string,
+  session?: ClientSession
 ) => {
-  return executor.query(
-    `DELETE FROM invoice_items
-     WHERE id = $1
-     RETURNING id`,
-    [id]
-  );
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const deleted = await InvoiceItemModel.findByIdAndDelete(id, { session })
+    .select("_id")
+    .lean();
+
+  return {
+    rows: deleted ? [{ id: String(deleted._id) }] : [],
+  };
 };

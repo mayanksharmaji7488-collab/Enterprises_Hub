@@ -1,17 +1,17 @@
 import { Router } from "express";
 import bcrypt from "bcrypt";
-import pool from "../db";
 import jwt from "jsonwebtoken";
 import {
   authenticateToken,
   AuthRequest,
   getJwtSecret,
 } from "../middleware/auth";
+import { EmployeeModel, UserModel } from "../schemas";
 
 const router = Router();
 
-router.post("/register", async (req, res) => {
- return res.status(403).json({
+router.post("/register", async (_req, res) => {
+  return res.status(403).json({
     success: false,
     message:
       "Public registration is disabled. Please contact your EnterpriseHub administrator.",
@@ -22,7 +22,12 @@ router.post("/login", async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (typeof email !== "string" || typeof password !== "string" || !email.trim() || !password) {
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
       return res.status(400).json({
         success: false,
         message: "Email and password are required",
@@ -40,31 +45,17 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    const result = await pool.query(
-      `SELECT
-        users.id,
-        users.name,
-        users.email,
-        users.password_hash,
-        users.must_change_password,
-        employees.status AS employee_status,
-        employees.department,
-        roles.name AS role
-       FROM users
-       JOIN roles ON users.role_id = roles.id
-       LEFT JOIN employees ON employees.user_id = users.id
-       WHERE LOWER(users.email) = LOWER($1)`,
-      [email.trim()],
-    );
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await UserModel.findOne({ email: normalizedEmail })
+      .populate("role_id", "name")
+      .lean<any>();
 
-    if (result.rows.length === 0) {
+    if (!user || !user.role_id) {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password",
       });
     }
-
-    const user = result.rows[0];
 
     const passwordMatch = await bcrypt.compare(password, user.password_hash);
 
@@ -75,22 +66,29 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    if (user.employee_status === "Inactive") {
+    const employee = await EmployeeModel.findOne({ user_id: user._id })
+      .select("status department")
+      .lean();
+
+    if (employee?.status === "Inactive") {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password",
       });
     }
 
+    const userId = String(user._id);
+    const roleName = user.role_id.name;
+
     const token = jwt.sign(
       {
-        userId: user.id,
-        role: user.role,
+        userId,
+        role: roleName,
       },
       jwtSecret,
       {
         expiresIn: "1h",
-      },
+      }
     );
 
     res.json({
@@ -98,11 +96,11 @@ router.post("/login", async (req, res) => {
       message: "Login successful",
       token,
       user: {
-        id: user.id,
+        id: userId,
         name: user.name,
         email: user.email,
-        role: user.role,
-        department: user.department,
+        role: roleName,
+        department: employee?.department ?? null,
         mustChangePassword: user.must_change_password,
       },
     });
@@ -127,31 +125,31 @@ router.get("/me", authenticateToken, async (req: AuthRequest, res) => {
       });
     }
 
-    const result = await pool.query(
-      `SELECT
-           users.id,
-           users.name,
-           users.email,
-           users.must_change_password AS "mustChangePassword",
-           roles.name AS role,
-           employees.department
-         FROM users
-         JOIN roles ON users.role_id = roles.id
-         LEFT JOIN employees ON employees.user_id = users.id
-         WHERE users.id = $1`,
-      [userId],
-    );
+    const user = await UserModel.findById(userId)
+      .populate("role_id", "name")
+      .lean<any>();
 
-    if (result.rows.length === 0) {
+    if (!user || !user.role_id) {
       return res.status(404).json({
         success: false,
         message: "User not found.",
       });
     }
 
+    const employee = await EmployeeModel.findOne({ user_id: user._id })
+      .select("department")
+      .lean();
+
     return res.json({
       success: true,
-      user: result.rows[0],
+      user: {
+        id: String(user._id),
+        name: user.name,
+        email: user.email,
+        mustChangePassword: user.must_change_password,
+        role: user.role_id.name,
+        department: employee?.department ?? null,
+      },
     });
   } catch (error) {
     console.error("Fetch current user error:", error);
@@ -186,48 +184,41 @@ router.patch("/me", authenticateToken, async (req: AuthRequest, res) => {
     const [firstName, ...lastNameParts] = normalizedName.split(" ");
     const lastName = lastNameParts.join(" ");
 
-    // A linked employee profile is the source used by attendance, payroll,
-    // and employee management. Update it with the account profile in the
-    // same statement so every panel shows the same identity.
-    const result = await pool.query(
-      `WITH updated_user AS (
-           UPDATE users
-           SET name = $1
-           WHERE id = $2
-           RETURNING id, name, email, role_id, must_change_password
-         ),
-         updated_employee AS (
-           UPDATE employees
-           SET first_name = $3,
-               last_name = $4,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE user_id = (SELECT id FROM updated_user)
-           RETURNING id
-         )
-         SELECT
-           updated_user.id,
-           updated_user.name,
-           updated_user.email,
-           updated_user.must_change_password AS "mustChangePassword",
-           roles.name AS role,
-           employees.department
-         FROM updated_user
-         JOIN roles ON roles.id = updated_user.role_id
-         LEFT JOIN employees ON employees.user_id = updated_user.id`,
-      [normalizedName, userId, firstName, lastName],
-    );
+    const updatedUser = await UserModel.findByIdAndUpdate(
+      userId,
+      { name: normalizedName },
+      { new: true }
+    )
+      .populate("role_id", "name")
+      .lean<any>();
 
-    if (result.rows.length === 0) {
+    if (!updatedUser || !updatedUser.role_id) {
       return res.status(404).json({
         success: false,
         message: "User not found.",
       });
     }
 
+    // Keep linked employee profile in sync with the account profile.
+    const updatedEmployee = await EmployeeModel.findOneAndUpdate(
+      { user_id: updatedUser._id },
+      { first_name: firstName, last_name: lastName },
+      { new: true }
+    )
+      .select("department")
+      .lean();
+
     return res.json({
       success: true,
       message: "Profile updated successfully.",
-      user: result.rows[0],
+      user: {
+        id: String(updatedUser._id),
+        name: updatedUser.name,
+        email: updatedUser.email,
+        mustChangePassword: updatedUser.must_change_password,
+        role: updatedUser.role_id.name,
+        department: updatedEmployee?.department ?? null,
+      },
     });
   } catch (error) {
     console.error("Update profile error:", error);
@@ -268,25 +259,20 @@ router.patch(
         });
       }
 
-      const result = await pool.query(
-        `SELECT id, password_hash
-         FROM users
-         WHERE id = $1`,
-        [userId],
-      );
+      const user = await UserModel.findById(userId)
+        .select("password_hash")
+        .lean();
 
-      if (result.rows.length === 0) {
+      if (!user) {
         return res.status(404).json({
           success: false,
           message: "User not found.",
         });
       }
 
-      const user = result.rows[0];
-
       const currentPasswordMatches = await bcrypt.compare(
         currentPassword,
-        user.password_hash,
+        user.password_hash
       );
 
       if (!currentPasswordMatches) {
@@ -298,7 +284,7 @@ router.patch(
 
       const newPasswordMatches = await bcrypt.compare(
         newPassword,
-        user.password_hash,
+        user.password_hash
       );
 
       if (newPasswordMatches) {
@@ -310,13 +296,10 @@ router.patch(
 
       const newPasswordHash = await bcrypt.hash(newPassword, 10);
 
-      await pool.query(
-        `UPDATE users
-         SET password_hash = $1,
-             must_change_password = FALSE
-         WHERE id = $2`,
-        [newPasswordHash, userId],
-      );
+      await UserModel.findByIdAndUpdate(userId, {
+        password_hash: newPasswordHash,
+        must_change_password: false,
+      });
 
       return res.json({
         success: true,
@@ -330,7 +313,7 @@ router.patch(
         message: "Failed to change password.",
       });
     }
-  },
+  }
 );
 
 export default router;

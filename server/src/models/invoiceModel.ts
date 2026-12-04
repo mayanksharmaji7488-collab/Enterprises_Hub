@@ -1,7 +1,14 @@
-import pool from "../db";
-import type { PoolClient } from "pg";
-
-type QueryExecutor = Pick<typeof pool, "query">;
+import { ClientSession } from "mongoose";
+import { isValidObjectId, runInTransaction, toObjectId } from "../db";
+import {
+  CounterModel,
+  CustomerModel,
+  InvoiceItemModel,
+  InvoiceModel,
+  PaymentModel,
+  serializeDoc,
+  serializeId,
+} from "../schemas";
 
 export type InvoiceStatus =
   | "Draft"
@@ -13,7 +20,7 @@ export type InvoiceStatus =
 
 export interface InvoiceInput {
   invoice_number: string;
-  customer_id: number;
+  customer_id: string;
   invoice_date: string;
   due_date: string | null;
   status: InvoiceStatus;
@@ -26,205 +33,195 @@ export interface InvoiceInput {
   notes: string | null;
 }
 
-const invoiceColumns = `
-  id,
-  invoice_number,
-  customer_id,
-  invoice_date,
-  due_date,
-  status,
-  subtotal,
-  discount_amount,
-  tax_amount,
-  total_amount,
-  paid_amount,
-  outstanding_amount,
-  notes,
-  created_at,
-  updated_at
-`;
+const serializeInvoice = (doc: Record<string, any>) => {
+  const serialized = serializeDoc(doc)!;
+  return {
+    ...serialized,
+    customer_id: serializeId(serialized.customer_id)!,
+  };
+};
 
 export const listInvoices = async () => {
-  return pool.query(
-    `SELECT ${invoiceColumns}
-     FROM invoices
-     ORDER BY created_at DESC, id DESC`
-  );
+  const docs = await InvoiceModel.find()
+    .sort({ created_at: -1, _id: -1 })
+    .lean();
+
+  return {
+    rows: docs.map(serializeInvoice),
+  };
 };
 
-export const getInvoiceById = async (id: number) => {
-  return pool.query(
-    `SELECT ${invoiceColumns}
-     FROM invoices
-     WHERE id = $1`,
-    [id]
-  );
+export const getInvoiceById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await InvoiceModel.findById(id).lean();
+  return {
+    rows: doc ? [serializeInvoice(doc)] : [],
+  };
 };
-
-const INVOICE_IDENTIFIER_LOCK = 51049031;
-
-const insertInvoice = async (
-  executor: PoolClient,
-  invoice: InvoiceInput,
-) =>
-  executor.query(
-    `INSERT INTO invoices (
-      invoice_number,
-      customer_id,
-      invoice_date,
-      due_date,
-      status,
-      subtotal,
-      discount_amount,
-      tax_amount,
-      total_amount,
-      paid_amount,
-      outstanding_amount,
-      notes
-    )
-    VALUES (
-      $1, $2, $3, $4, $5, $6,
-      $7, $8, $9, $10, $11, $12
-    )
-    RETURNING ${invoiceColumns}`,
-    [
-      invoice.invoice_number,
-      invoice.customer_id,
-      invoice.invoice_date,
-      invoice.due_date,
-      invoice.status,
-      invoice.subtotal,
-      invoice.discount_amount,
-      invoice.tax_amount,
-      invoice.total_amount,
-      invoice.paid_amount,
-      invoice.outstanding_amount,
-      invoice.notes,
-    ]
-  );
 
 export const createInvoice = async (
   invoice: Omit<InvoiceInput, "invoice_number">
 ) => {
-  const client = await pool.connect();
-
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock($1)", [INVOICE_IDENTIFIER_LOCK]);
-    const suffixResult = await client.query<{ max_suffix: string | number }>(
-      `SELECT COALESCE(MAX((regexp_match(invoice_number, $1))[1]::integer), 0) AS max_suffix
-       FROM invoices
-       WHERE invoice_number ~ $1`,
-      ["^INV-([0-9]+)$"],
-    );
-    const invoiceNumber = `INV-${String(Number(suffixResult.rows[0]?.max_suffix || 0) + 1).padStart(3, "0")}`;
-    const result = await insertInvoice(client, { ...invoice, invoice_number: invoiceNumber });
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK");
+  if (!isValidObjectId(invoice.customer_id)) {
+    const error = new Error("Customer not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
     throw error;
-  } finally {
-    client.release();
   }
+
+  const customerExists = await CustomerModel.exists({ _id: invoice.customer_id });
+  if (!customerExists) {
+    const error = new Error("Customer not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const counter = await CounterModel.findOneAndUpdate(
+    { _id: "invoice_number" },
+    { $inc: { seq: 1 } },
+    { upsert: true, new: true }
+  );
+
+  const invoiceNumber = `INV-${String(counter.seq).padStart(3, "0")}`;
+
+  const created = await InvoiceModel.create({
+    invoice_number: invoiceNumber,
+    customer_id: toObjectId(invoice.customer_id),
+    invoice_date: invoice.invoice_date,
+    due_date: invoice.due_date,
+    status: invoice.status,
+    subtotal: invoice.subtotal,
+    discount_amount: invoice.discount_amount,
+    tax_amount: invoice.tax_amount,
+    total_amount: invoice.total_amount,
+    paid_amount: invoice.paid_amount,
+    outstanding_amount: invoice.outstanding_amount,
+    notes: invoice.notes,
+  });
+
+  return {
+    rows: [serializeInvoice(created.toJSON())],
+  };
 };
 
-export const updateInvoice = async (
-  id: number,
-  invoice: InvoiceInput
-) => {
-  return pool.query(
-    `UPDATE invoices
-     SET
-       invoice_number = $1,
-       customer_id = $2,
-       invoice_date = $3,
-       due_date = $4,
-       status = $5,
-       subtotal = $6,
-       discount_amount = $7,
-       tax_amount = $8,
-       total_amount = $9,
-       paid_amount = $10,
-       outstanding_amount = $11,
-       notes = $12,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $13
-     RETURNING ${invoiceColumns}`,
-    [
-      invoice.invoice_number,
-      invoice.customer_id,
-      invoice.invoice_date,
-      invoice.due_date,
-      invoice.status,
-      invoice.subtotal,
-      invoice.discount_amount,
-      invoice.tax_amount,
-      invoice.total_amount,
-      invoice.paid_amount,
-      invoice.outstanding_amount,
-      invoice.notes,
-      id,
-    ]
-  );
+export const updateInvoice = async (id: string, invoice: InvoiceInput) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  if (!isValidObjectId(invoice.customer_id)) {
+    const error = new Error("Customer not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const customerExists = await CustomerModel.exists({ _id: invoice.customer_id });
+  if (!customerExists) {
+    const error = new Error("Customer not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const updated = await InvoiceModel.findByIdAndUpdate(
+    id,
+    {
+      invoice_number: invoice.invoice_number,
+      customer_id: toObjectId(invoice.customer_id),
+      invoice_date: invoice.invoice_date,
+      due_date: invoice.due_date,
+      status: invoice.status,
+      subtotal: invoice.subtotal,
+      discount_amount: invoice.discount_amount,
+      tax_amount: invoice.tax_amount,
+      total_amount: invoice.total_amount,
+      paid_amount: invoice.paid_amount,
+      outstanding_amount: invoice.outstanding_amount,
+      notes: invoice.notes,
+    },
+    { new: true, runValidators: true }
+  ).lean();
+
+  return {
+    rows: updated ? [serializeInvoice(updated)] : [],
+  };
 };
 
-export const deleteInvoice = async (id: number) => {
-  return pool.query(
-    `DELETE FROM invoices
-     WHERE id = $1
-     RETURNING id`,
-    [id]
-  );
+export const deleteInvoice = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  return runInTransaction(async (session) => {
+    const deleted = await InvoiceModel.findByIdAndDelete(id, { session })
+      .select("_id")
+      .lean();
+
+    if (!deleted) {
+      return { rows: [] };
+    }
+
+    await InvoiceItemModel.deleteMany({ invoice_id: id }, { session });
+    await PaymentModel.deleteMany({ invoice_id: id }, { session });
+
+    return {
+      rows: [{ id: String(deleted._id) }],
+    };
+  });
 };
 
 export const recalculateInvoiceTotals = async (
-  invoiceId: number,
-  executor: QueryExecutor = pool,
+  invoiceId: string,
+  session?: ClientSession
 ) => {
-  return executor.query(
-    `WITH totals AS (
-      SELECT
-        COALESCE(SUM(quantity * unit_price), 0) AS subtotal,
-        COALESCE(SUM(discount_amount), 0) AS discount_amount,
-        COALESCE(SUM(tax_amount), 0) AS tax_amount
-      FROM invoice_items
-      WHERE invoice_id = $1
-    )
-    UPDATE invoices
-    SET
-      subtotal = totals.subtotal,
-      discount_amount = totals.discount_amount,
-      tax_amount = totals.tax_amount,
-      total_amount =
-        totals.subtotal
-        - totals.discount_amount
-        + totals.tax_amount,
-      outstanding_amount =
-        (
-          totals.subtotal
-          - totals.discount_amount
-          + totals.tax_amount
-        ) - paid_amount,
-      updated_at = CURRENT_TIMESTAMP
-    FROM totals
-    WHERE invoices.id = $1
-    RETURNING
-      invoices.id,
-      invoices.invoice_number,
-      invoices.customer_id,
-      invoices.invoice_date,
-      invoices.due_date,
-      invoices.status,
-      invoices.subtotal,
-      invoices.discount_amount,
-      invoices.tax_amount,
-      invoices.total_amount,
-      invoices.paid_amount,
-      invoices.outstanding_amount,
-      invoices.notes,
-      invoices.created_at,
-      invoices.updated_at`,
-    [invoiceId]
-  );
+  if (!isValidObjectId(invoiceId)) {
+    return { rows: [] };
+  }
+
+  const objectId = toObjectId(invoiceId);
+  const agg = await InvoiceItemModel.aggregate([
+    { $match: { invoice_id: objectId } },
+    {
+      $group: {
+        _id: null,
+        subtotal: { $sum: { $multiply: ["$quantity", "$unit_price"] } },
+        discount_amount: { $sum: "$discount_amount" },
+        tax_amount: { $sum: "$tax_amount" },
+      },
+    },
+  ]).session(session ?? null);
+
+  const subtotal = Number((agg[0]?.subtotal ?? 0).toFixed(2));
+  const discountAmount = Number((agg[0]?.discount_amount ?? 0).toFixed(2));
+  const taxAmount = Number((agg[0]?.tax_amount ?? 0).toFixed(2));
+  const totalAmount = Number((subtotal - discountAmount + taxAmount).toFixed(2));
+
+  const existingInvoice = await InvoiceModel.findById(invoiceId)
+    .select("paid_amount")
+    .session(session ?? null)
+    .lean();
+
+  if (!existingInvoice) {
+    return { rows: [] };
+  }
+
+  const paidAmount = Number(existingInvoice.paid_amount ?? 0);
+  const outstandingAmount = Number((totalAmount - paidAmount).toFixed(2));
+
+  const updated = await InvoiceModel.findByIdAndUpdate(
+    invoiceId,
+    {
+      subtotal,
+      discount_amount: discountAmount,
+      tax_amount: taxAmount,
+      total_amount: totalAmount,
+      outstanding_amount: outstandingAmount,
+    },
+    { new: true, session }
+  ).lean();
+
+  return {
+    rows: updated ? [serializeInvoice(updated)] : [],
+  };
 };

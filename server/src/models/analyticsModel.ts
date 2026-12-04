@@ -1,9 +1,21 @@
-import pool from "../db";
+import {
+  AttendanceModel,
+  EmployeeModel,
+  InventoryItemModel,
+  InventoryMovementModel,
+  InvoiceModel,
+  PayrollModel,
+} from "../schemas";
 
 export interface AnalyticsFilters {
   fromDate: string;
   toDate: string;
 }
+
+const getMonthRange = (fromDate: string, toDate: string) => ({
+  fromMonth: `${fromDate.slice(0, 7)}-01`,
+  toMonth: `${toDate.slice(0, 7)}-31`,
+});
 
 /* =========================================================
    BUSINESS SUMMARY
@@ -13,93 +25,92 @@ export const getAnalyticsSummary = async ({
   fromDate,
   toDate,
 }: AnalyticsFilters) => {
-  return pool.query(
-    `
-      SELECT
-        (
-          SELECT COALESCE(SUM(total_amount), 0)
-          FROM invoices
-          WHERE invoice_date >= $1::date
-            AND invoice_date <= $2::date
-            AND status <> 'Cancelled'
-        ) AS total_revenue,
+  const { fromMonth, toMonth } = getMonthRange(fromDate, toDate);
 
-        (
-          SELECT COALESCE(SUM(paid_amount), 0)
-          FROM invoices
-          WHERE invoice_date >= $1::date
-            AND invoice_date <= $2::date
-            AND status <> 'Cancelled'
-        ) AS total_collected,
+  const [
+    invoiceTotalsAgg,
+    totalInvoices,
+    inventoryDocs,
+    payrollAgg,
+    activeEmployees,
+  ] = await Promise.all([
+    InvoiceModel.aggregate([
+      {
+        $match: {
+          invoice_date: { $gte: fromDate, $lte: toDate },
+          status: { $ne: "Cancelled" },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total_revenue: { $sum: "$total_amount" },
+          total_collected: { $sum: "$paid_amount" },
+          total_outstanding: { $sum: "$outstanding_amount" },
+        },
+      },
+    ]),
+    InvoiceModel.countDocuments({
+      invoice_date: { $gte: fromDate, $lte: toDate },
+    }),
+    InventoryItemModel.find()
+      .populate("product_service_id", "unit_price")
+      .lean<any[]>(),
+    PayrollModel.aggregate([
+      {
+        $match: {
+          payroll_month: { $gte: fromMonth, $lte: toMonth },
+          status: { $in: ["Processed", "Paid"] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          payroll_cost: { $sum: "$net_salary" },
+        },
+      },
+    ]),
+    EmployeeModel.countDocuments({ status: "Active" }),
+  ]);
 
-        (
-          SELECT COALESCE(SUM(outstanding_amount), 0)
-          FROM invoices
-          WHERE invoice_date >= $1::date
-            AND invoice_date <= $2::date
-            AND status <> 'Cancelled'
-        ) AS total_outstanding,
+  let inventoryValue = 0;
+  let lowStockItems = 0;
+  let outOfStockItems = 0;
 
-        (
-          SELECT COUNT(*)::int
-          FROM invoices
-          WHERE invoice_date >= $1::date
-            AND invoice_date <= $2::date
-        ) AS total_invoices,
+  for (const item of inventoryDocs) {
+    const stock = Number(item.current_stock ?? 0);
+    const reorder = Number(item.reorder_level ?? 0);
+    const price = Number(item.product_service_id?.unit_price ?? 0);
 
-        (
-          SELECT COALESCE(
-            SUM(
-              inventory_items.current_stock
-              * products_services.unit_price
-            ),
-            0
-          )
-          FROM inventory_items
-          JOIN products_services
-            ON products_services.id =
-               inventory_items.product_service_id
-        ) AS inventory_value,
+    inventoryValue += stock * price;
+    if (reorder > 0 && stock <= reorder) {
+      lowStockItems += 1;
+    }
+    if (stock === 0) {
+      outOfStockItems += 1;
+    }
+  }
 
-        (
-          SELECT COUNT(*)::int
-          FROM inventory_items
-          WHERE reorder_level > 0
-            AND current_stock <= reorder_level
-        ) AS low_stock_items,
+  const invTotals = invoiceTotalsAgg[0] || {};
+  const payrollTotals = payrollAgg[0] || {};
 
-        (
-          SELECT COUNT(*)::int
-          FROM inventory_items
-          WHERE current_stock = 0
-        ) AS out_of_stock_items,
-
-        (
-          SELECT COALESCE(SUM(net_salary), 0)
-          FROM payroll_records
-          WHERE payroll_month >=
-            DATE_TRUNC(
-              'month',
-              $1::date
-            )::date
-          AND payroll_month <
-            (
-              DATE_TRUNC(
-                'month',
-                $2::date
-              ) + INTERVAL '1 month'
-            )::date
-          AND status IN ('Processed', 'Paid')
-        ) AS payroll_cost,
-
-        (
-          SELECT COUNT(*)::int
-          FROM employees
-          WHERE status = 'Active'
-        ) AS active_employees
-    `,
-    [fromDate, toDate]
-  );
+  return {
+    rows: [
+      {
+        total_revenue: Number((invTotals.total_revenue ?? 0).toFixed(2)),
+        total_collected: Number((invTotals.total_collected ?? 0).toFixed(2)),
+        total_outstanding: Number(
+          (invTotals.total_outstanding ?? 0).toFixed(2)
+        ),
+        total_invoices: totalInvoices,
+        inventory_value: Number(inventoryValue.toFixed(2)),
+        low_stock_items: lowStockItems,
+        out_of_stock_items: outOfStockItems,
+        payroll_cost: Number((payrollTotals.payroll_cost ?? 0).toFixed(2)),
+        active_employees: activeEmployees,
+      },
+    ],
+  };
 };
 
 /* =========================================================
@@ -110,47 +121,34 @@ export const getRevenueTrend = async ({
   fromDate,
   toDate,
 }: AnalyticsFilters) => {
-  return pool.query(
-    `
-      SELECT
-        TO_CHAR(
-          DATE_TRUNC('month', invoice_date),
-          'YYYY-MM'
-        ) AS month,
+  const rows = await InvoiceModel.aggregate([
+    {
+      $match: {
+        invoice_date: { $gte: fromDate, $lte: toDate },
+        status: { $ne: "Cancelled" },
+      },
+    },
+    {
+      $group: {
+        _id: { $substrBytes: ["$invoice_date", 0, 7] },
+        revenue: { $sum: "$total_amount" },
+        collected: { $sum: "$paid_amount" },
+        outstanding: { $sum: "$outstanding_amount" },
+      },
+    },
+    { $sort: { _id: 1 } },
+    {
+      $project: {
+        _id: 0,
+        month: "$_id",
+        revenue: 1,
+        collected: 1,
+        outstanding: 1,
+      },
+    },
+  ]);
 
-        COALESCE(
-          SUM(total_amount),
-          0
-        ) AS revenue,
-
-        COALESCE(
-          SUM(paid_amount),
-          0
-        ) AS collected,
-
-        COALESCE(
-          SUM(outstanding_amount),
-          0
-        ) AS outstanding
-
-      FROM invoices
-
-      WHERE invoice_date >= $1::date
-        AND invoice_date <= $2::date
-        AND status <> 'Cancelled'
-
-      GROUP BY DATE_TRUNC(
-        'month',
-        invoice_date
-      )
-
-      ORDER BY DATE_TRUNC(
-        'month',
-        invoice_date
-      )
-    `,
-    [fromDate, toDate]
-  );
+  return { rows };
 };
 
 /* =========================================================
@@ -161,23 +159,29 @@ export const getInvoiceStatusBreakdown = async ({
   fromDate,
   toDate,
 }: AnalyticsFilters) => {
-  return pool.query(
-    `
-      SELECT
-        status,
-        COUNT(*)::int AS count
+  const rows = await InvoiceModel.aggregate([
+    {
+      $match: {
+        invoice_date: { $gte: fromDate, $lte: toDate },
+      },
+    },
+    {
+      $group: {
+        _id: "$status",
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { count: -1 } },
+    {
+      $project: {
+        _id: 0,
+        status: "$_id",
+        count: 1,
+      },
+    },
+  ]);
 
-      FROM invoices
-
-      WHERE invoice_date >= $1::date
-        AND invoice_date <= $2::date
-
-      GROUP BY status
-
-      ORDER BY count DESC
-    `,
-    [fromDate, toDate]
-  );
+  return { rows };
 };
 
 /* =========================================================
@@ -188,70 +192,38 @@ export const getPayrollTrend = async ({
   fromDate,
   toDate,
 }: AnalyticsFilters) => {
-  return pool.query(
-    `
-      SELECT
-        TO_CHAR(
-          DATE_TRUNC(
-            'month',
-            payroll_month
-          ),
-          'YYYY-MM'
-        ) AS month,
+  const { fromMonth, toMonth } = getMonthRange(fromDate, toDate);
 
-        COALESCE(
-          SUM(net_salary),
-          0
-        ) AS net_payroll,
+  const rows = await PayrollModel.aggregate([
+    {
+      $match: {
+        payroll_month: { $gte: fromMonth, $lte: toMonth },
+        status: { $in: ["Processed", "Paid"] },
+      },
+    },
+    {
+      $group: {
+        _id: { $substrBytes: ["$payroll_month", 0, 7] },
+        net_payroll: { $sum: "$net_salary" },
+        gross_payroll: { $sum: "$gross_salary" },
+        allowances: { $sum: "$allowances" },
+        deductions: { $sum: "$deductions" },
+      },
+    },
+    { $sort: { _id: 1 } },
+    {
+      $project: {
+        _id: 0,
+        month: "$_id",
+        net_payroll: 1,
+        gross_payroll: 1,
+        allowances: 1,
+        deductions: 1,
+      },
+    },
+  ]);
 
-        COALESCE(
-          SUM(gross_salary),
-          0
-        ) AS gross_payroll,
-
-        COALESCE(
-          SUM(allowances),
-          0
-        ) AS allowances,
-
-        COALESCE(
-          SUM(deductions),
-          0
-        ) AS deductions
-
-      FROM payroll_records
-
-      WHERE payroll_month >=
-        DATE_TRUNC(
-          'month',
-          $1::date
-        )::date
-
-        AND payroll_month <
-        (
-          DATE_TRUNC(
-            'month',
-            $2::date
-          ) + INTERVAL '1 month'
-        )::date
-
-        AND status IN (
-          'Processed',
-          'Paid'
-        )
-
-      GROUP BY DATE_TRUNC(
-        'month',
-        payroll_month
-      )
-
-      ORDER BY DATE_TRUNC(
-        'month',
-        payroll_month
-      )
-    `,
-    [fromDate, toDate]
-  );
+  return { rows };
 };
 
 /* =========================================================
@@ -262,33 +234,46 @@ export const getAttendanceSummary = async ({
   fromDate,
   toDate,
 }: AnalyticsFilters) => {
-  return pool.query(
-    `
-      SELECT
+  const agg = await AttendanceModel.aggregate([
+    {
+      $match: {
+        attendance_date: { $gte: fromDate, $lte: toDate },
+      },
+    },
+    {
+      $group: {
+        _id: null,
+        present: {
+          $sum: { $cond: [{ $eq: ["$status", "Present"] }, 1, 0] },
+        },
+        absent: {
+          $sum: { $cond: [{ $eq: ["$status", "Absent"] }, 1, 0] },
+        },
+        leave: {
+          $sum: { $cond: [{ $eq: ["$status", "Leave"] }, 1, 0] },
+        },
+        half_day: {
+          $sum: { $cond: [{ $eq: ["$status", "Half Day"] }, 1, 0] },
+        },
+      },
+    },
+  ]);
 
-        COUNT(*) FILTER (
-          WHERE status = 'Present'
-        )::int AS present,
+  const row = agg[0]
+    ? {
+        present: agg[0].present,
+        absent: agg[0].absent,
+        leave: agg[0].leave,
+        half_day: agg[0].half_day,
+      }
+    : {
+        present: 0,
+        absent: 0,
+        leave: 0,
+        half_day: 0,
+      };
 
-        COUNT(*) FILTER (
-          WHERE status = 'Absent'
-        )::int AS absent,
-
-        COUNT(*) FILTER (
-          WHERE status = 'Leave'
-        )::int AS leave,
-
-        COUNT(*) FILTER (
-          WHERE status = 'Half Day'
-        )::int AS half_day
-
-      FROM attendance_records
-
-      WHERE attendance_date >= $1::date
-        AND attendance_date <= $2::date
-    `,
-    [fromDate, toDate]
-  );
+  return { rows: [row] };
 };
 
 /* =========================================================
@@ -299,39 +284,49 @@ export const getInventoryMovementSummary = async ({
   fromDate,
   toDate,
 }: AnalyticsFilters) => {
-  return pool.query(
-    `
-      SELECT
+  const agg = await InventoryMovementModel.aggregate([
+    {
+      $match: {
+        movement_date: { $gte: fromDate, $lte: toDate },
+      },
+    },
+    {
+      $group: {
+        _id: null,
+        stock_in: {
+          $sum: {
+            $cond: [
+              { $eq: ["$movement_type", "Stock In"] },
+              "$quantity_change",
+              0,
+            ],
+          },
+        },
+        stock_out: {
+          $sum: {
+            $cond: [
+              { $eq: ["$movement_type", "Stock Out"] },
+              { $abs: "$quantity_change" },
+              0,
+            ],
+          },
+        },
+        total_movements: { $sum: 1 },
+      },
+    },
+  ]);
 
-        COALESCE(
-          SUM(
-            CASE
-              WHEN movement_type = 'Stock In'
-              THEN quantity_change
-              ELSE 0
-            END
-          ),
-          0
-        ) AS stock_in,
+  const row = agg[0]
+    ? {
+        stock_in: agg[0].stock_in,
+        stock_out: agg[0].stock_out,
+        total_movements: agg[0].total_movements,
+      }
+    : {
+        stock_in: 0,
+        stock_out: 0,
+        total_movements: 0,
+      };
 
-        COALESCE(
-          SUM(
-            CASE
-              WHEN movement_type = 'Stock Out'
-              THEN ABS(quantity_change)
-              ELSE 0
-            END
-          ),
-          0
-        ) AS stock_out,
-
-        COUNT(*)::int AS total_movements
-
-      FROM inventory_movements
-
-      WHERE movement_date >= $1::date
-        AND movement_date <= $2::date
-    `,
-    [fromDate, toDate]
-  );
+  return { rows: [row] };
 };

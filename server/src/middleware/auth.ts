@@ -1,10 +1,11 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
-import pool from "../db";
+import { isValidObjectId } from "../db";
+import { EmployeeModel, UserModel } from "../schemas";
 
 export interface AuthRequest extends Request {
   user?: {
-    userId: number;
+    userId: string;
     role: string;
     department: string | null;
   };
@@ -53,11 +54,11 @@ export const authenticateToken = (
     });
   }
 
-  let decoded: { userId: number; role?: string };
+  let decoded: { userId: string; role?: string };
 
   try {
     decoded = jwt.verify(token, jwtSecret) as {
-      userId: number;
+      userId: string;
       role?: string;
     };
   } catch {
@@ -67,66 +68,57 @@ export const authenticateToken = (
     });
   }
 
-  if (!Number.isInteger(decoded.userId) || decoded.userId <= 0) {
+  if (!isValidObjectId(decoded.userId)) {
     return res.status(401).json({
       success: false,
       message: "Invalid or expired token",
     });
   }
 
-  void pool
-    .query(
-      `SELECT
-         users.id,
-         roles.name AS role,
-         users.must_change_password,
-         employees.status AS employee_status,
-         employees.department
-       FROM users
-       JOIN roles ON roles.id = users.role_id
-       LEFT JOIN employees ON employees.user_id = users.id
-       WHERE users.id = $1`,
-      [decoded.userId]
-    )
-    .then((result) => {
-      const user = result.rows[0];
+  void (async () => {
+    const user = await UserModel.findById(decoded.userId)
+      .populate("role_id", "name")
+      .lean<any>();
 
-      if (!user) {
-        return res.status(401).json({
-          success: false,
-          message: "Invalid or expired token",
-        });
-      }
-
-      if (user.employee_status === "Inactive") {
-        return res.status(403).json({
-          success: false,
-          message: "This account is inactive.",
-        });
-      }
-
-      if (user.must_change_password && !isPasswordChangeAllowedRequest(req)) {
-        return res.status(403).json({
-          success: false,
-          code: "PASSWORD_CHANGE_REQUIRED",
-          message: "You must change your temporary password before continuing.",
-        });
-      }
-
-      req.user = {
-        userId: user.id,
-        role: user.role,
-        department: user.department,
-      };
-
-      return next();
-    })
-    .catch((error) => {
-      console.error("Authentication lookup error:", error);
-
-      return res.status(500).json({
+    if (!user || !user.role_id) {
+      return res.status(401).json({
         success: false,
-        message: "Authentication is unavailable.",
+        message: "Invalid or expired token",
       });
+    }
+
+    const employee = await EmployeeModel.findOne({ user_id: user._id })
+      .select("status department")
+      .lean();
+
+    if (employee?.status === "Inactive") {
+      return res.status(403).json({
+        success: false,
+        message: "This account is inactive.",
+      });
+    }
+
+    if (user.must_change_password && !isPasswordChangeAllowedRequest(req)) {
+      return res.status(403).json({
+        success: false,
+        code: "PASSWORD_CHANGE_REQUIRED",
+        message: "You must change your temporary password before continuing.",
+      });
+    }
+
+    req.user = {
+      userId: String(user._id),
+      role: user.role_id.name,
+      department: employee?.department ?? null,
+    };
+
+    return next();
+  })().catch((error) => {
+    console.error("Authentication lookup error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Authentication is unavailable.",
     });
+  });
 };

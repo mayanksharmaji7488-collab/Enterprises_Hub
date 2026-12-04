@@ -1,13 +1,15 @@
-import pool from "../db";
+import { isValidObjectId, toObjectId } from "../db";
+import {
+  AttendanceModel,
+  EmployeeModel,
+  serializeDoc,
+  serializeId,
+} from "../schemas";
 
-export type AttendanceStatus =
-  | "Present"
-  | "Absent"
-  | "Leave"
-  | "Half Day";
+export type AttendanceStatus = "Present" | "Absent" | "Leave" | "Half Day";
 
 export interface AttendanceInput {
-  employee_id: number;
+  employee_id: string;
   attendance_date: string;
   check_in_at: string | null;
   check_out_at: string | null;
@@ -17,245 +19,356 @@ export interface AttendanceInput {
 
 export interface AttendanceFilters {
   date?: string;
-  employee_id?: number;
+  employee_id?: string;
   status?: AttendanceStatus;
   date_from?: string;
   date_to?: string;
 }
 
-const attendanceColumns = `
-  attendance_records.id,
-  attendance_records.employee_id,
-  -- Keep date-only values out of JavaScript Date timezone conversion.
-  TO_CHAR(attendance_records.attendance_date, 'YYYY-MM-DD') AS attendance_date,
-  attendance_records.check_in_at,
-  attendance_records.check_out_at,
-  attendance_records.status,
-  attendance_records.notes,
-  attendance_records.created_at,
-  attendance_records.updated_at,
-  employees.employee_code,
-  employees.first_name,
-  employees.last_name,
-  employees.department,
-  employees.position
-`;
-
-const buildFilterQuery = (
-  filters: AttendanceFilters,
-  tableAlias = "attendance_records"
-) => {
-  const clauses: string[] = [];
-  const values: Array<string | number> = [];
-
-  const addClause = (column: string, value: string | number) => {
-    values.push(value);
-    clauses.push(`${tableAlias}.${column} = $${values.length}`);
-  };
+const buildAttendanceMatch = (filters: AttendanceFilters) => {
+  const match: Record<string, any> = {};
 
   if (filters.date) {
-    addClause("attendance_date", filters.date);
+    match.attendance_date = filters.date;
   }
 
   if (filters.employee_id) {
-    addClause("employee_id", filters.employee_id);
+    if (!isValidObjectId(filters.employee_id)) {
+      match.employee_id = null;
+    } else {
+      match.employee_id = toObjectId(filters.employee_id);
+    }
   }
 
   if (filters.status) {
-    addClause("status", filters.status);
+    match.status = filters.status;
   }
 
-  if (filters.date_from) {
-    values.push(filters.date_from);
-    clauses.push(`${tableAlias}.attendance_date >= $${values.length}`);
+  if (filters.date_from || filters.date_to) {
+    match.attendance_date = {};
+    if (filters.date_from) {
+      match.attendance_date.$gte = filters.date_from;
+    }
+    if (filters.date_to) {
+      match.attendance_date.$lte = filters.date_to;
+    }
   }
 
-  if (filters.date_to) {
-    values.push(filters.date_to);
-    clauses.push(`${tableAlias}.attendance_date <= $${values.length}`);
-  }
+  return match;
+};
 
+const serializePopulatedAttendance = (doc: Record<string, any>): Record<string, any> => {
+  const emp = doc.employee_id && typeof doc.employee_id === "object"
+    ? doc.employee_id
+    : null;
+  const serialized = serializeDoc(doc)!;
   return {
-    whereClause: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "",
-    values,
+    ...serialized,
+    employee_id: emp ? String(emp._id) : serializeId(serialized.employee_id)!,
+    employee_code: emp?.employee_code ?? null,
+    first_name: emp?.first_name ?? null,
+    last_name: emp?.last_name ?? null,
+    department: emp?.department ?? null,
+    position: emp?.position ?? null,
   };
 };
 
 export const listAttendance = async (filters: AttendanceFilters) => {
-  const { whereClause, values } = buildFilterQuery(filters);
+  const match = buildAttendanceMatch(filters);
+  const docs = await AttendanceModel.find(match)
+    .populate("employee_id", "employee_code first_name last_name department position")
+    .lean();
 
-  return pool.query(
-    `SELECT ${attendanceColumns}
-     FROM attendance_records
-     JOIN employees ON employees.id = attendance_records.employee_id
-     ${whereClause}
-     ORDER BY attendance_records.attendance_date DESC,
-       employees.first_name ASC,
-       employees.last_name ASC`,
-    values
-  );
+  const rows = docs.map(serializePopulatedAttendance).sort((a, b) => {
+    if (a.attendance_date !== b.attendance_date) {
+      return a.attendance_date < b.attendance_date ? 1 : -1;
+    }
+    const firstCmp = (a.first_name || "").localeCompare(b.first_name || "");
+    if (firstCmp !== 0) return firstCmp;
+    return (a.last_name || "").localeCompare(b.last_name || "");
+  });
+
+  return { rows };
 };
 
-export const getAttendanceById = async (id: number) => {
-  return pool.query(
-    `SELECT ${attendanceColumns}
-     FROM attendance_records
-     JOIN employees ON employees.id = attendance_records.employee_id
-     WHERE attendance_records.id = $1`,
-    [id]
-  );
+export const getAttendanceById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await AttendanceModel.findById(id)
+    .populate("employee_id", "employee_code first_name last_name department position")
+    .lean();
+
+  return {
+    rows: doc ? [serializePopulatedAttendance(doc)] : [],
+  };
 };
 
 export const createAttendance = async (attendance: AttendanceInput) => {
-  return pool.query(
-    `INSERT INTO attendance_records (
-      employee_id,
-      attendance_date,
-      check_in_at,
-      check_out_at,
-      status,
-      notes
-    )
-    VALUES ($1, $2, $3, $4, $5, $6)
-    RETURNING id`,
-    [
-      attendance.employee_id,
-      attendance.attendance_date,
-      attendance.check_in_at,
-      attendance.check_out_at,
-      attendance.status,
-      attendance.notes,
-    ]
-  );
+  if (!isValidObjectId(attendance.employee_id)) {
+    const error = new Error("Employee not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const employeeExists = await EmployeeModel.exists({
+    _id: attendance.employee_id,
+  });
+  if (!employeeExists) {
+    const error = new Error("Employee not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const created = await AttendanceModel.create({
+    employee_id: toObjectId(attendance.employee_id),
+    attendance_date: attendance.attendance_date,
+    check_in_at: attendance.check_in_at ? new Date(attendance.check_in_at) : null,
+    check_out_at: attendance.check_out_at
+      ? new Date(attendance.check_out_at)
+      : null,
+    status: attendance.status,
+    notes: attendance.notes,
+  });
+
+  return {
+    rows: [{ id: String(created._id) }],
+  };
 };
 
 export const updateAttendance = async (
-  id: number,
+  id: string,
   attendance: AttendanceInput
 ) => {
-  return pool.query(
-    `UPDATE attendance_records
-     SET
-       employee_id = $1,
-       attendance_date = $2,
-       check_in_at = $3,
-       check_out_at = $4,
-       status = $5,
-       notes = $6,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $7
-     RETURNING id`,
-    [
-      attendance.employee_id,
-      attendance.attendance_date,
-      attendance.check_in_at,
-      attendance.check_out_at,
-      attendance.status,
-      attendance.notes,
-      id,
-    ]
-  );
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  if (!isValidObjectId(attendance.employee_id)) {
+    const error = new Error("Employee not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const employeeExists = await EmployeeModel.exists({
+    _id: attendance.employee_id,
+  });
+  if (!employeeExists) {
+    const error = new Error("Employee not found.") as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const updated = await AttendanceModel.findByIdAndUpdate(
+    id,
+    {
+      employee_id: toObjectId(attendance.employee_id),
+      attendance_date: attendance.attendance_date,
+      check_in_at: attendance.check_in_at
+        ? new Date(attendance.check_in_at)
+        : null,
+      check_out_at: attendance.check_out_at
+        ? new Date(attendance.check_out_at)
+        : null,
+      status: attendance.status,
+      notes: attendance.notes,
+    },
+    { new: true, runValidators: true }
+  )
+    .select("_id")
+    .lean();
+
+  return {
+    rows: updated ? [{ id: String(updated._id) }] : [],
+  };
 };
 
-export const deleteAttendance = async (id: number) => {
-  return pool.query(
-    "DELETE FROM attendance_records WHERE id = $1 RETURNING id",
-    [id]
-  );
+export const deleteAttendance = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const deleted = await AttendanceModel.findByIdAndDelete(id)
+    .select("_id")
+    .lean();
+
+  return {
+    rows: deleted ? [{ id: String(deleted._id) }] : [],
+  };
 };
 
 export const getAttendanceSummary = async (filters: AttendanceFilters) => {
-  const { whereClause, values } = buildFilterQuery(filters);
+  const match = buildAttendanceMatch(filters);
 
-  const totals = await pool.query(
-    `SELECT
-       COUNT(*) FILTER (WHERE status = 'Present')::int AS present,
-       COUNT(*) FILTER (WHERE status = 'Absent')::int AS absent,
-       COUNT(*) FILTER (WHERE status = 'Leave')::int AS leave,
-       COUNT(*) FILTER (WHERE status = 'Half Day')::int AS half_day,
-       COUNT(*)::int AS marked
-     FROM attendance_records
-     ${whereClause}`,
-    values
-  );
+  const [totalsAgg, activeEmployees] = await Promise.all([
+    AttendanceModel.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: null,
+          present: {
+            $sum: { $cond: [{ $eq: ["$status", "Present"] }, 1, 0] },
+          },
+          absent: {
+            $sum: { $cond: [{ $eq: ["$status", "Absent"] }, 1, 0] },
+          },
+          leave: {
+            $sum: { $cond: [{ $eq: ["$status", "Leave"] }, 1, 0] },
+          },
+          half_day: {
+            $sum: { $cond: [{ $eq: ["$status", "Half Day"] }, 1, 0] },
+          },
+          marked: { $sum: 1 },
+        },
+      },
+    ]),
+    EmployeeModel.countDocuments({
+      status: "Active",
+      ...(filters.employee_id && isValidObjectId(filters.employee_id)
+        ? { _id: toObjectId(filters.employee_id) }
+        : {}),
+    }),
+  ]);
 
-  const employeeValues = filters.employee_id ? [filters.employee_id] : [];
-  const employeeScope = filters.employee_id ? "AND id = $1" : "";
-  const employees = await pool.query(
-    `SELECT COUNT(*)::int AS total
-     FROM employees
-     WHERE status = 'Active' ${employeeScope}`,
-    employeeValues
-  );
+  const totals = totalsAgg[0]
+    ? {
+        present: totalsAgg[0].present,
+        absent: totalsAgg[0].absent,
+        leave: totalsAgg[0].leave,
+        half_day: totalsAgg[0].half_day,
+        marked: totalsAgg[0].marked,
+      }
+    : {
+        present: 0,
+        absent: 0,
+        leave: 0,
+        half_day: 0,
+        marked: 0,
+      };
 
   return {
-    totals: totals.rows[0],
-    activeEmployees: employees.rows[0].total as number,
+    totals,
+    activeEmployees,
   };
 };
 
 export const getAttendanceForEmployee = async (
-  employeeId: number,
+  employeeId: string,
   filters: Omit<AttendanceFilters, "employee_id">
 ) => {
   return listAttendance({ ...filters, employee_id: employeeId });
 };
 
 export const findTodayAttendance = async (
-  employeeId: number,
+  employeeId: string,
   attendanceDate: string
 ) => {
-  return pool.query(
-    `SELECT id, employee_id, attendance_date, check_in_at, check_out_at, status
-     FROM attendance_records
-     WHERE employee_id = $1 AND attendance_date = $2`,
-    [employeeId, attendanceDate]
-  );
+  if (!isValidObjectId(employeeId)) {
+    return { rows: [] };
+  }
+
+  const doc = await AttendanceModel.findOne({
+    employee_id: employeeId,
+    attendance_date: attendanceDate,
+  })
+    .select("employee_id attendance_date check_in_at check_out_at status")
+    .lean();
+
+  if (!doc) {
+    return { rows: [] };
+  }
+
+  return {
+    rows: [
+      {
+        id: String(doc._id),
+        employee_id: String(doc.employee_id),
+        attendance_date: doc.attendance_date,
+        check_in_at: doc.check_in_at,
+        check_out_at: doc.check_out_at,
+        status: doc.status,
+      },
+    ],
+  };
 };
 
-export const findEmployeeByUserId = async (userId: number) => {
-  return pool.query(
-    `SELECT id, employee_code, first_name, last_name
-     FROM employees
-     WHERE user_id = $1`,
-    [userId]
-  );
+export const findEmployeeByUserId = async (userId: string) => {
+  if (!isValidObjectId(userId)) {
+    return { rows: [] };
+  }
+
+  const doc = await EmployeeModel.findOne({ user_id: userId })
+    .select("employee_code first_name last_name")
+    .lean();
+
+  if (!doc) {
+    return { rows: [] };
+  }
+
+  return {
+    rows: [
+      {
+        id: String(doc._id),
+        employee_code: doc.employee_code,
+        first_name: doc.first_name,
+        last_name: doc.last_name,
+      },
+    ],
+  };
 };
 
-export const checkInAttendance = async (
-  id: number,
-  checkInAt: string
-) => {
-  return pool.query(
-    `UPDATE attendance_records
-     SET
-       status = 'Present',
-       check_in_at = $1,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2
-       AND check_in_at IS NULL
-       AND check_out_at IS NULL
-     RETURNING id`,
-    [checkInAt, id]
-  );
+export const checkInAttendance = async (id: string, checkInAt: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const updated = await AttendanceModel.findOneAndUpdate(
+    {
+      _id: id,
+      check_in_at: null,
+      check_out_at: null,
+    },
+    {
+      status: "Present",
+      check_in_at: new Date(checkInAt),
+    },
+    { new: true }
+  )
+    .select("_id")
+    .lean();
+
+  return {
+    rows: updated ? [{ id: String(updated._id) }] : [],
+  };
 };
 
 export const checkOutAttendance = async (
-  id: number,
+  id: string,
   checkOutAt: string,
   status: Extract<AttendanceStatus, "Present" | "Half Day">
 ) => {
-  return pool.query(
-    `UPDATE attendance_records
-     SET
-       check_out_at = $1,
-       status = $2,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $3
-       AND check_in_at IS NOT NULL
-       AND check_out_at IS NULL
-       AND check_in_at < $1
-     RETURNING id`,
-    [checkOutAt, status, id]
-  );
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const checkOutDate = new Date(checkOutAt);
+  const updated = await AttendanceModel.findOneAndUpdate(
+    {
+      _id: id,
+      check_in_at: { $ne: null, $lt: checkOutDate },
+      check_out_at: null,
+    },
+    {
+      check_out_at: checkOutDate,
+      status,
+    },
+    { new: true }
+  )
+    .select("_id")
+    .lean();
+
+  return {
+    rows: updated ? [{ id: String(updated._id) }] : [],
+  };
 };

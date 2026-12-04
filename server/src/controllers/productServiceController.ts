@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 
 import {
   createProductService as createProductServiceModel,
@@ -12,14 +13,8 @@ import {
   ProductServiceType,
 } from "../models/productServiceModel";
 
-const isValidId = (value: string | string[]) => {
-  if (Array.isArray(value)) {
-    return false;
-  }
-
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0;
-};
+const isValidId = (value: string | string[]): value is string =>
+  isValidObjectId(value);
 
 const isValidItemType = (
   value: unknown
@@ -150,7 +145,7 @@ export const getById = async (req: Request, res: Response) => {
       });
     }
 
-    const result = await getProductServiceById(Number(req.params.id));
+    const result = await getProductServiceById(req.params.id);
 
     if (result.rows.length === 0) {
       return res.status(404).json({
@@ -241,7 +236,7 @@ export const create = async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error("Create product/service error:", error);
 
-    if (error?.code === "23505") {
+    if (isDuplicateKeyError(error)) {
       return res.status(409).json({
         success: false,
         message: "Generated item code already exists. Please try again.",
@@ -265,7 +260,7 @@ export const update = async (req: Request, res: Response) => {
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
     const input = buildProductServiceUpdateInput(req.body);
 
     if (!input) {
@@ -295,7 +290,7 @@ export const update = async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error("Update product/service error:", error);
 
-    if (error?.code === "23505") {
+    if (isDuplicateKeyError(error)) {
       return res.status(409).json({
         success: false,
         message: "Item code already exists.",
@@ -319,7 +314,7 @@ export const remove = async (req: Request, res: Response) => {
       });
     }
 
-    const result = await deleteProductServiceModel(Number(req.params.id));
+    const result = await deleteProductServiceModel(req.params.id);
 
     if (result.rows.length === 0) {
       return res.status(404).json({

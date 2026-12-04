@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 import { AuthRequest } from "../middleware/auth";
 import {
   AttendanceFilters,
@@ -53,28 +54,24 @@ const getBusinessDate = () => {
 };
 
 const getAttendanceId = (id: string | string[] | undefined) => {
-  if (typeof id !== "string") {
+  if (!isValidObjectId(id)) {
     return null;
   }
 
-  const attendanceId = Number(id);
-
-  return Number.isInteger(attendanceId) && attendanceId > 0
-    ? attendanceId
-    : null;
+  return id.trim();
 };
 
 const getAttendanceInput = (
   body: Record<string, unknown>
 ): { attendance?: AttendanceInput; message?: string } => {
-  const employeeId = Number(body.employee_id);
+  const employeeId = typeof body.employee_id === "string" ? body.employee_id.trim() : "";
   const attendanceDate = String(body.attendance_date || "");
   const status = String(body.status || "");
   const checkInAt = body.check_in_at ?? null;
   const checkOutAt = body.check_out_at ?? null;
 
-  if (!Number.isInteger(employeeId) || employeeId <= 0) {
-    return { message: "employee id must be a positive integer" };
+  if (!isValidObjectId(employeeId)) {
+    return { message: "employee id must be a valid ID" };
   }
 
   if (!isValidDate(attendanceDate)) {
@@ -147,13 +144,13 @@ const getFilters = (
     return { message: "date from cannot be later than date to" };
   }
 
-  const normalizedEmployeeId = employeeId ? Number(employeeId) : undefined;
+  const normalizedEmployeeId = employeeId ? employeeId.trim() : undefined;
 
   if (
     normalizedEmployeeId !== undefined &&
-    (!Number.isInteger(normalizedEmployeeId) || normalizedEmployeeId <= 0)
+    !isValidObjectId(normalizedEmployeeId)
   ) {
-    return { message: "employee id filter must be a positive integer" };
+    return { message: "employee id filter must be a valid ID" };
   }
 
   if (status && !attendanceStatuses.includes(status as AttendanceStatus)) {
@@ -172,6 +169,13 @@ const getFilters = (
 };
 
 const handleDatabaseError = (error: unknown, res: Response) => {
+  if (isDuplicateKeyError(error)) {
+    return res.status(409).json({
+      success: false,
+      message: "Attendance has already been recorded for this employee and date",
+    });
+  }
+
   if (isDatabaseError(error)) {
     if (error.code === "23505") {
       return res.status(409).json({
@@ -180,7 +184,7 @@ const handleDatabaseError = (error: unknown, res: Response) => {
       });
     }
 
-    if (error.code === "23503") {
+    if (error.code === "FOREIGN_KEY_VIOLATION" || error.code === "23503") {
       return res.status(400).json({
         success: false,
         message: "The selected employee does not exist",
@@ -222,7 +226,7 @@ const getLinkedEmployee = async (req: AuthRequest, res: Response) => {
     return null;
   }
 
-  return result.rows[0] as { id: number; employee_code: string; first_name: string; last_name: string };
+  return result.rows[0] as { id: string; employee_code: string; first_name: string; last_name: string };
 };
 
 export const listAttendance = async (req: Request, res: Response) => {
@@ -270,7 +274,7 @@ export const createAttendance = async (req: Request, res: Response) => {
 
   try {
     const result = await createAttendanceRecord(attendance);
-    const created = await getAttendanceById(result.rows[0].id as number);
+    const created = await getAttendanceById(result.rows[0].id as string);
 
     return res.status(201).json({
       success: true,
@@ -395,7 +399,7 @@ export const employeeCheckIn = async (req: AuthRequest, res: Response) => {
       }
 
       const checkInResult = await checkInAttendance(
-        record.id as number,
+        record.id as string,
         new Date().toISOString(),
       );
 
@@ -406,7 +410,7 @@ export const employeeCheckIn = async (req: AuthRequest, res: Response) => {
         });
       }
 
-      const updated = await getAttendanceById(record.id as number);
+      const updated = await getAttendanceById(record.id as string);
 
       return res.json({ success: true, message: "Check-in recorded successfully", attendance: updated.rows[0] });
     }
@@ -419,7 +423,7 @@ export const employeeCheckIn = async (req: AuthRequest, res: Response) => {
       status: "Present",
       notes: null,
     });
-    const attendance = await getAttendanceById(created.rows[0].id as number);
+    const attendance = await getAttendanceById(created.rows[0].id as string);
 
     return res.status(201).json({ success: true, message: "Check-in recorded successfully", attendance: attendance.rows[0] });
   } catch (error) {
@@ -463,7 +467,7 @@ export const employeeCheckOut = async (req: AuthRequest, res: Response) => {
     }
 
     const checkOutResult = await checkOutAttendance(
-      record.id as number,
+      record.id as string,
       checkOutAt.toISOString(),
       status,
     );
@@ -475,7 +479,7 @@ export const employeeCheckOut = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    const updated = await getAttendanceById(record.id as number);
+    const updated = await getAttendanceById(record.id as string);
 
     return res.json({ success: true, message: "Check-out recorded successfully", attendance: updated.rows[0] });
   } catch (error) {

@@ -1,4 +1,12 @@
-import pool from "../db";
+import { isValidObjectId, runInTransaction, toObjectId } from "../db";
+import {
+  InventoryItemModel,
+  InventoryMovementModel,
+  ProductServiceModel,
+  SupplierModel,
+  serializeDoc,
+  serializeId,
+} from "../schemas";
 
 export type SupplierStatus = "Active" | "Inactive";
 export type MovementType = "Stock In" | "Stock Out" | "Adjustment";
@@ -13,13 +21,13 @@ export interface SupplierInput {
 }
 
 export interface InventoryItemInput {
-  product_service_id: number;
+  product_service_id: string;
   reorder_level: number;
 }
 
 export interface StockMovementInput {
-  inventory_item_id: number;
-  supplier_id: number | null;
+  inventory_item_id: string;
+  supplier_id: string | null;
   movement_type: MovementType;
   quantity_change: number;
   movement_date: string;
@@ -27,306 +35,401 @@ export interface StockMovementInput {
   notes: string | null;
 }
 
-const supplierColumns = `
-  id,
-  supplier_code,
-  name,
-  email,
-  phone,
-  address,
-  status,
-  created_at,
-  updated_at
-`;
+const serializePopulatedInventoryItem = (doc: Record<string, any>): Record<string, any> => {
+  const ps =
+    doc.product_service_id && typeof doc.product_service_id === "object"
+      ? doc.product_service_id
+      : null;
+  const serialized = serializeDoc(doc)!;
+  const currentStock = Number(serialized.current_stock ?? 0);
+  const reorderLevel = Number(serialized.reorder_level ?? 0);
 
-const inventoryItemSelect = `
-  ii.id,
-  ii.product_service_id,
-  ii.current_stock,
-  ii.reorder_level,
-  ii.created_at,
-  ii.updated_at,
-  ps.item_code,
-  ps.name,
-  ps.description,
-  ps.unit,
-  ps.unit_price,
-  ps.status AS product_status,
-  CASE
-    WHEN ii.reorder_level > 0
-      AND ii.current_stock <= ii.reorder_level
-    THEN true
-    ELSE false
-  END AS is_low_stock
-`;
-
-const movementSelect = `
-  im.id,
-  im.inventory_item_id,
-  im.supplier_id,
-  im.movement_type,
-  im.quantity_change,
-  im.previous_stock,
-  im.new_stock,
-  im.movement_date,
-  im.reference_number,
-  im.notes,
-  im.created_at,
-  ii.product_service_id,
-  ps.item_code,
-  ps.name AS product_name,
-  ps.unit,
-  suppliers.supplier_code,
-  suppliers.name AS supplier_name
-`;
-
-export const listInventoryItems = async () => {
-  return pool.query(
-    `SELECT ${inventoryItemSelect}
-     FROM inventory_items ii
-     JOIN products_services ps
-       ON ps.id = ii.product_service_id
-     ORDER BY ps.name ASC, ii.id ASC`
-  );
+  return {
+    ...serialized,
+    product_service_id: ps
+      ? String(ps._id)
+      : serializeId(serialized.product_service_id)!,
+    item_code: ps?.item_code ?? null,
+    name: ps?.name ?? null,
+    description: ps?.description ?? null,
+    unit: ps?.unit ?? null,
+    unit_price: ps?.unit_price ?? 0,
+    product_status: ps?.status ?? null,
+    is_low_stock: reorderLevel > 0 && currentStock <= reorderLevel,
+  };
 };
 
-export const getInventoryItemById = async (id: number) => {
-  return pool.query(
-    `SELECT ${inventoryItemSelect}
-     FROM inventory_items ii
-     JOIN products_services ps
-       ON ps.id = ii.product_service_id
-     WHERE ii.id = $1`,
-    [id]
-  );
+const serializePopulatedMovement = (doc: Record<string, any>) => {
+  const ii =
+    doc.inventory_item_id && typeof doc.inventory_item_id === "object"
+      ? doc.inventory_item_id
+      : null;
+  const ps =
+    ii?.product_service_id && typeof ii.product_service_id === "object"
+      ? ii.product_service_id
+      : null;
+  const sup =
+    doc.supplier_id && typeof doc.supplier_id === "object"
+      ? doc.supplier_id
+      : null;
+
+  const serialized = serializeDoc(doc)!;
+  return {
+    ...serialized,
+    inventory_item_id: ii
+      ? String(ii._id)
+      : serializeId(serialized.inventory_item_id)!,
+    supplier_id: sup ? String(sup._id) : serializeId(serialized.supplier_id),
+    product_service_id: ps
+      ? String(ps._id)
+      : serializeId(ii?.product_service_id),
+    item_code: ps?.item_code ?? null,
+    product_name: ps?.name ?? null,
+    unit: ps?.unit ?? null,
+    supplier_code: sup?.supplier_code ?? null,
+    supplier_name: sup?.name ?? null,
+  };
+};
+
+export const listInventoryItems = async () => {
+  const docs = await InventoryItemModel.find()
+    .populate(
+      "product_service_id",
+      "item_code name description unit unit_price status"
+    )
+    .lean();
+
+  const rows = docs.map(serializePopulatedInventoryItem).sort((a, b) => {
+    const nameCmp = (a.name || "").localeCompare(b.name || "");
+    if (nameCmp !== 0) return nameCmp;
+    return a.id.localeCompare(b.id);
+  });
+
+  return { rows };
+};
+
+export const getInventoryItemById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await InventoryItemModel.findById(id)
+    .populate(
+      "product_service_id",
+      "item_code name description unit unit_price status"
+    )
+    .lean();
+
+  return {
+    rows: doc ? [serializePopulatedInventoryItem(doc)] : [],
+  };
 };
 
 export const getInventorySummary = async () => {
-  return pool.query(
-    `SELECT
-       COUNT(*)::int AS tracked_items,
-       COUNT(*) FILTER (
-         WHERE reorder_level > 0
-           AND current_stock <= reorder_level
-       )::int AS low_stock_items,
-       COUNT(*) FILTER (
-         WHERE current_stock = 0
-       )::int AS out_of_stock_items,
-       COALESCE(
-         SUM(current_stock * products_services.unit_price),
-         0
-       ) AS stock_value
-     FROM inventory_items
-     JOIN products_services
-       ON products_services.id = inventory_items.product_service_id`
-  );
+  const docs = await InventoryItemModel.find()
+    .populate("product_service_id", "unit_price")
+    .lean<any[]>();
+
+  let trackedItems = 0;
+  let lowStockItems = 0;
+  let outOfStockItems = 0;
+  let stockValue = 0;
+
+  for (const item of docs) {
+    trackedItems += 1;
+    const stock = Number(item.current_stock ?? 0);
+    const reorder = Number(item.reorder_level ?? 0);
+    const unitPrice = Number(item.product_service_id?.unit_price ?? 0);
+
+    if (reorder > 0 && stock <= reorder) {
+      lowStockItems += 1;
+    }
+    if (stock === 0) {
+      outOfStockItems += 1;
+    }
+    stockValue += stock * unitPrice;
+  }
+
+  return {
+    rows: [
+      {
+        tracked_items: trackedItems,
+        low_stock_items: lowStockItems,
+        out_of_stock_items: outOfStockItems,
+        stock_value: Number(stockValue.toFixed(2)),
+      },
+    ],
+  };
 };
 
 export const listAvailableInventoryProducts = async () => {
-  return pool.query(
-    `SELECT
-       ps.id,
-       ps.item_code,
-       ps.name,
-       ps.unit,
-       ps.unit_price,
-       ps.status,
-       ii.id AS inventory_item_id
-     FROM products_services ps
-     LEFT JOIN inventory_items ii
-       ON ii.product_service_id = ps.id
-     WHERE ps.item_type = 'Product'
-     ORDER BY ps.name ASC, ps.id ASC`
-  );
+  const [products, inventoryItems] = await Promise.all([
+    ProductServiceModel.find({ item_type: "Product" })
+      .select("item_code name unit unit_price status")
+      .sort({ name: 1, _id: 1 })
+      .lean(),
+    InventoryItemModel.find().select("product_service_id").lean(),
+  ]);
+
+  const inventoryByProductId = new Map<string, string>();
+  for (const item of inventoryItems) {
+    inventoryByProductId.set(
+      String(item.product_service_id),
+      String(item._id)
+    );
+  }
+
+  return {
+    rows: products.map((ps) => ({
+      id: String(ps._id),
+      item_code: ps.item_code,
+      name: ps.name,
+      unit: ps.unit,
+      unit_price: ps.unit_price,
+      status: ps.status,
+      inventory_item_id: inventoryByProductId.get(String(ps._id)) ?? null,
+    })),
+  };
 };
 
-export const createInventoryItem = async (
-  input: InventoryItemInput
-) => {
-  return pool.query(
-    `INSERT INTO inventory_items (
-       product_service_id,
-       reorder_level
-     )
-     SELECT id, $2
-     FROM products_services
-     WHERE id = $1
-       AND item_type = 'Product'
-     RETURNING id`,
-    [input.product_service_id, input.reorder_level]
-  );
+export const createInventoryItem = async (input: InventoryItemInput) => {
+  if (!isValidObjectId(input.product_service_id)) {
+    return { rows: [] };
+  }
+
+  const product = await ProductServiceModel.findOne({
+    _id: input.product_service_id,
+    item_type: "Product",
+  })
+    .select("_id")
+    .lean();
+
+  if (!product) {
+    return { rows: [] };
+  }
+
+  const created = await InventoryItemModel.create({
+    product_service_id: toObjectId(input.product_service_id),
+    reorder_level: input.reorder_level,
+  });
+
+  return {
+    rows: [{ id: String(created._id) }],
+  };
 };
 
 export const updateInventoryItem = async (
-  id: number,
+  id: string,
   reorderLevel: number
 ) => {
-  return pool.query(
-    `UPDATE inventory_items
-     SET
-       reorder_level = $1,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2
-     RETURNING id`,
-    [reorderLevel, id]
-  );
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const updated = await InventoryItemModel.findByIdAndUpdate(
+    id,
+    { reorder_level: reorderLevel },
+    { new: true, runValidators: true }
+  )
+    .select("_id")
+    .lean();
+
+  return {
+    rows: updated ? [{ id: String(updated._id) }] : [],
+  };
 };
 
-export const deleteInventoryItem = async (id: number) => {
-  return pool.query(
-    `DELETE FROM inventory_items
-     WHERE id = $1
-     RETURNING id, product_service_id`,
-    [id]
-  );
+export const deleteInventoryItem = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  return runInTransaction(async (session) => {
+    const deleted = await InventoryItemModel.findByIdAndDelete(id, { session })
+      .select("_id product_service_id")
+      .lean();
+
+    if (!deleted) {
+      return { rows: [] };
+    }
+
+    await InventoryMovementModel.deleteMany(
+      { inventory_item_id: id },
+      { session }
+    );
+
+    return {
+      rows: [
+        {
+          id: String(deleted._id),
+          product_service_id: String(deleted.product_service_id),
+        },
+      ],
+    };
+  });
 };
 
-export const getInventoryItemByProductId = async (productId: number) => {
-  return pool.query(
-    `SELECT ${inventoryItemSelect}
-     FROM inventory_items ii
-     JOIN products_services ps
-       ON ps.id = ii.product_service_id
-     WHERE ii.product_service_id = $1`,
-    [productId]
-  );
+export const getInventoryItemByProductId = async (productId: string) => {
+  if (!isValidObjectId(productId)) {
+    return { rows: [] };
+  }
+
+  const doc = await InventoryItemModel.findOne({
+    product_service_id: productId,
+  })
+    .populate(
+      "product_service_id",
+      "item_code name description unit unit_price status"
+    )
+    .lean();
+
+  return {
+    rows: doc ? [serializePopulatedInventoryItem(doc)] : [],
+  };
 };
 
 export const listSuppliers = async () => {
-  return pool.query(
-    `SELECT ${supplierColumns}
-     FROM suppliers
-     ORDER BY name ASC, id ASC`
-  );
+  const docs = await SupplierModel.find()
+    .sort({ name: 1, _id: 1 })
+    .lean();
+
+  return {
+    rows: docs.map((doc) => serializeDoc(doc)!),
+  };
 };
 
-export const getSupplierById = async (id: number) => {
-  return pool.query(
-    `SELECT ${supplierColumns}
-     FROM suppliers
-     WHERE id = $1`,
-    [id]
-  );
+export const getSupplierById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await SupplierModel.findById(id).lean();
+  return {
+    rows: doc ? [serializeDoc(doc)!] : [],
+  };
 };
 
 export const createSupplier = async (input: SupplierInput) => {
-  return pool.query(
-    `INSERT INTO suppliers (
-       supplier_code,
-       name,
-       email,
-       phone,
-       address,
-       status
-     )
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING ${supplierColumns}`,
-    [
-      input.supplier_code,
-      input.name,
-      input.email,
-      input.phone,
-      input.address,
-      input.status,
-    ]
-  );
+  const created = await SupplierModel.create({
+    supplier_code: input.supplier_code,
+    name: input.name,
+    email: input.email,
+    phone: input.phone,
+    address: input.address,
+    status: input.status,
+  });
+
+  return {
+    rows: [serializeDoc(created)!],
+  };
 };
 
-export const updateSupplier = async (
-  id: number,
-  input: SupplierInput
-) => {
-  return pool.query(
-    `UPDATE suppliers
-     SET
-       supplier_code = $1,
-       name = $2,
-       email = $3,
-       phone = $4,
-       address = $5,
-       status = $6,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $7
-     RETURNING ${supplierColumns}`,
-    [
-      input.supplier_code,
-      input.name,
-      input.email,
-      input.phone,
-      input.address,
-      input.status,
-      id,
-    ]
-  );
+export const updateSupplier = async (id: string, input: SupplierInput) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const updated = await SupplierModel.findByIdAndUpdate(
+    id,
+    {
+      supplier_code: input.supplier_code,
+      name: input.name,
+      email: input.email,
+      phone: input.phone,
+      address: input.address,
+      status: input.status,
+    },
+    { new: true, runValidators: true }
+  ).lean();
+
+  return {
+    rows: updated ? [serializeDoc(updated)!] : [],
+  };
 };
 
-export const deleteSupplier = async (id: number) => {
-  return pool.query(
-    `DELETE FROM suppliers
-     WHERE id = $1
-     RETURNING id`,
-    [id]
+export const deleteSupplier = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const deleted = await SupplierModel.findByIdAndDelete(id)
+    .select("_id")
+    .lean();
+
+  if (!deleted) {
+    return { rows: [] };
+  }
+
+  await InventoryMovementModel.updateMany(
+    { supplier_id: id },
+    { $set: { supplier_id: null } }
   );
+
+  return {
+    rows: [{ id: String(deleted._id) }],
+  };
 };
 
 export const listInventoryMovements = async () => {
-  return pool.query(
-    `SELECT ${movementSelect}
-     FROM inventory_movements im
-     JOIN inventory_items ii
-       ON ii.id = im.inventory_item_id
-     JOIN products_services ps
-       ON ps.id = ii.product_service_id
-     LEFT JOIN suppliers
-       ON suppliers.id = im.supplier_id
-     ORDER BY im.movement_date DESC, im.id DESC
-     LIMIT 100`
-  );
+  const docs = await InventoryMovementModel.find()
+    .populate({
+      path: "inventory_item_id",
+      select: "product_service_id",
+      populate: {
+        path: "product_service_id",
+        select: "item_code name unit",
+      },
+    })
+    .populate("supplier_id", "supplier_code name")
+    .sort({ movement_date: -1, _id: -1 })
+    .limit(100)
+    .lean();
+
+  return {
+    rows: docs.map(serializePopulatedMovement),
+  };
 };
 
-export const createStockMovement = async (
-  input: StockMovementInput
-) => {
-  const client = await pool.connect();
+export const createStockMovement = async (input: StockMovementInput) => {
+  if (!isValidObjectId(input.inventory_item_id)) {
+    const error: any = new Error("Inventory item not found.");
+    error.code = "INVENTORY_ITEM_NOT_FOUND";
+    throw error;
+  }
 
-  try {
-    await client.query("BEGIN");
+  return runInTransaction(async (session) => {
+    const item = await InventoryItemModel.findById(input.inventory_item_id)
+      .select("current_stock")
+      .session(session)
+      .lean();
 
-    const itemResult = await client.query(
-      `SELECT id, current_stock
-       FROM inventory_items
-       WHERE id = $1
-       FOR UPDATE`,
-      [input.inventory_item_id]
-    );
-
-    if (itemResult.rows.length === 0) {
+    if (!item) {
       const error: any = new Error("Inventory item not found.");
       error.code = "INVENTORY_ITEM_NOT_FOUND";
       throw error;
     }
 
     if (input.supplier_id !== null) {
-      const supplierResult = await client.query(
-        `SELECT id
-         FROM suppliers
-         WHERE id = $1`,
-        [input.supplier_id]
-      );
+      if (!isValidObjectId(input.supplier_id)) {
+        const error: any = new Error("Supplier not found.");
+        error.code = "SUPPLIER_NOT_FOUND";
+        throw error;
+      }
 
-      if (supplierResult.rows.length === 0) {
+      const supplierExists = await SupplierModel.findById(input.supplier_id)
+        .select("_id")
+        .session(session)
+        .lean();
+
+      if (!supplierExists) {
         const error: any = new Error("Supplier not found.");
         error.code = "SUPPLIER_NOT_FOUND";
         throw error;
       }
     }
 
-    const previousStock = Number(
-      itemResult.rows[0].current_stock
-    );
-    const newStock = Number(
-      (previousStock + input.quantity_change).toFixed(2)
-    );
+    const previousStock = Number(item.current_stock);
+    const newStock = Number((previousStock + input.quantity_change).toFixed(2));
 
     if (newStock < 0) {
       const error: any = new Error(
@@ -336,49 +439,31 @@ export const createStockMovement = async (
       throw error;
     }
 
-    const movementResult = await client.query(
-      `INSERT INTO inventory_movements (
-         inventory_item_id,
-         supplier_id,
-         movement_type,
-         quantity_change,
-         previous_stock,
-         new_stock,
-         movement_date,
-         reference_number,
-         notes
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       RETURNING id`,
+    const [created] = await InventoryMovementModel.create(
       [
-        input.inventory_item_id,
-        input.supplier_id,
-        input.movement_type,
-        input.quantity_change,
-        previousStock,
-        newStock,
-        input.movement_date,
-        input.reference_number,
-        input.notes,
-      ]
+        {
+          inventory_item_id: toObjectId(input.inventory_item_id),
+          supplier_id: input.supplier_id ? toObjectId(input.supplier_id) : null,
+          movement_type: input.movement_type,
+          quantity_change: input.quantity_change,
+          previous_stock: previousStock,
+          new_stock: newStock,
+          movement_date: input.movement_date,
+          reference_number: input.reference_number,
+          notes: input.notes,
+        },
+      ],
+      { session }
     );
 
-    await client.query(
-      `UPDATE inventory_items
-       SET
-         current_stock = $1,
-         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2`,
-      [newStock, input.inventory_item_id]
+    await InventoryItemModel.findByIdAndUpdate(
+      input.inventory_item_id,
+      { current_stock: newStock },
+      { session }
     );
 
-    await client.query("COMMIT");
-
-    return movementResult;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return {
+      rows: [{ id: String(created._id) }],
+    };
+  });
 };

@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isValidObjectId } from "../db";
 
 import {
   createPayment as createPaymentModel,
@@ -10,15 +11,7 @@ import {
   PaymentMethod,
 } from "../models/paymentModel";
 
-const isValidId = (value: string | string[]) => {
-  if (Array.isArray(value)) {
-    return false;
-  }
-
-  const id = Number(value);
-
-  return Number.isInteger(id) && id > 0;
-};
+const isValidId = (value: string | string[]): value is string => isValidObjectId(value);
 
 const isValidPaymentMethod = (
   value: unknown
@@ -86,7 +79,7 @@ export const getById = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const result = await getPaymentById(id);
 
@@ -127,9 +120,7 @@ export const getByInvoice = async (
       });
     }
 
-    const invoiceId = Number(
-      req.params.invoiceId
-    );
+    const invoiceId = req.params.invoiceId;
 
     const result =
       await listPaymentsByInvoice(invoiceId);
@@ -171,8 +162,7 @@ export const create = async (
     } = req.body;
 
     if (
-      !Number.isInteger(Number(invoice_id)) ||
-      Number(invoice_id) <= 0
+      !isValidObjectId(invoice_id)
     ) {
       return res.status(400).json({
         success: false,
@@ -210,7 +200,7 @@ export const create = async (
     }
 
     const result = await createPaymentModel({
-      invoice_id: Number(invoice_id),
+      invoice_id: invoice_id.trim(),
       payment_date: payment_date.trim(),
       amount: numericAmount,
       payment_method,
@@ -268,7 +258,7 @@ export const update = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const {
       invoice_id,
@@ -280,8 +270,7 @@ export const update = async (
     } = req.body;
 
     if (
-      !Number.isInteger(Number(invoice_id)) ||
-      Number(invoice_id) <= 0
+      !isValidObjectId(invoice_id)
     ) {
       return res.status(400).json({
         success: false,
@@ -329,7 +318,7 @@ export const update = async (
     }
 
     const result = await updatePaymentModel(id, {
-      invoice_id: Number(invoice_id),
+      invoice_id: invoice_id.trim(),
       payment_date: payment_date.trim(),
       amount: numericAmount,
       payment_method,
@@ -387,7 +376,7 @@ export const remove = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const result = await deletePaymentModel(id);
 

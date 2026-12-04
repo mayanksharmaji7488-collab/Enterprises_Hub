@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 import bcrypt from "bcrypt";
 import {
   createAccountForExistingEmployee,
@@ -59,17 +60,16 @@ const getEmployeeInput = (
   const normalizedUserId =
     userId === undefined || userId === null || userId === ""
       ? null
-      : Number(userId);
+      : typeof userId === "string"
+        ? userId.trim()
+        : "";
 
   const salary = Number(body.salary);
   const status = String(body.status);
   const joiningDate = String(body.joining_date);
 
-  if (
-    normalizedUserId !== null &&
-    (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0)
-  ) {
-    return { message: "user id must be a positive integer" };
+  if (normalizedUserId !== null && !isValidObjectId(normalizedUserId)) {
+    return { message: "user id must be a valid ID" };
   }
 
   if (!Number.isFinite(salary) || salary < 0) {
@@ -175,18 +175,21 @@ const getProvisionedEmployeeInput = (
 };
 
 const getEmployeeId = (id: string | string[] | undefined) => {
-  if (typeof id !== "string") {
+  if (!isValidObjectId(id)) {
     return null;
   }
 
-  const employeeId = Number(id);
-
-  return Number.isInteger(employeeId) && employeeId > 0
-    ? employeeId
-    : null;
+  return id.trim();
 };
 
 const handleDatabaseError = (error: unknown, res: Response) => {
+  if (isDuplicateKeyError(error)) {
+    return res.status(409).json({
+      success: false,
+      message: "Employee code, email, or user account is already in use",
+    });
+  }
+
   if (isDatabaseError(error)) {
     if (error.code === "23505") {
       return res.status(409).json({
@@ -195,7 +198,7 @@ const handleDatabaseError = (error: unknown, res: Response) => {
       });
     }
 
-    if (error.code === "23503") {
+    if (error.code === "FOREIGN_KEY_VIOLATION" || error.code === "23503") {
       return res.status(400).json({
         success: false,
         message: "The selected user account does not exist",
@@ -283,7 +286,7 @@ export const addDepartment = async (req: Request, res: Response) => {
       department: result.rows[0],
     });
   } catch (error) {
-    if (isDatabaseError(error) && error.code === "23505") {
+    if (isDuplicateKeyError(error) || (isDatabaseError(error) && error.code === "23505")) {
       return res.status(409).json({ success: false, message: "A department with this name already exists" });
     }
 
@@ -501,7 +504,7 @@ export const changeEmployeeRole = async (req: AuthRequest, res: Response) => {
 
   try {
     const current = await getEmployeeById(employeeId);
-    const employee = current.rows[0] as { user_id: number | null } | undefined;
+    const employee = current.rows[0] as { user_id: string | null } | undefined;
 
     if (!employee) {
       return res.status(404).json({ success: false, message: "Employee not found" });

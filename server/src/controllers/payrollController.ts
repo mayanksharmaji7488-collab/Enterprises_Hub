@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 import { AuthRequest } from "../middleware/auth";
 import {
   PayrollCreateInput,
@@ -46,9 +47,11 @@ const normalizePayrollMonth = (value: unknown) => {
 };
 
 const getPositiveId = (value: unknown) => {
-  const id = Number(value);
+  if (!isValidObjectId(value)) {
+    return null;
+  }
 
-  return Number.isInteger(id) && id > 0 ? id : null;
+  return value.trim();
 };
 
 const getPayrollId = (id: string | string[] | undefined) => {
@@ -193,6 +196,13 @@ const getFilters = (
 };
 
 const handleDatabaseError = (error: unknown, res: Response) => {
+  if (isDuplicateKeyError(error)) {
+    return res.status(409).json({
+      success: false,
+      message: "Payroll already exists for this employee and month",
+    });
+  }
+
   if (isDatabaseError(error)) {
     if (error.code === "23505") {
       return res.status(409).json({
@@ -201,7 +211,7 @@ const handleDatabaseError = (error: unknown, res: Response) => {
       });
     }
 
-    if (error.code === "23503") {
+    if (error.code === "FOREIGN_KEY_VIOLATION" || error.code === "23503") {
       return res.status(400).json({
         success: false,
         message: "The selected employee does not exist",
@@ -237,7 +247,7 @@ const getLinkedEmployee = async (req: AuthRequest, res: Response) => {
     return null;
   }
 
-  return result.rows[0] as { id: number; employee_code: string; first_name: string; last_name: string };
+  return result.rows[0] as { id: string; employee_code: string; first_name: string; last_name: string };
 };
 
 export const listPayroll = async (req: Request, res: Response) => {
@@ -349,7 +359,7 @@ export const createPayroll = async (req: Request, res: Response) => {
     }
 
     const created = await createPayrollRecord(calculation, input);
-    const payroll = await getPayrollById(created.rows[0].id as number);
+    const payroll = await getPayrollById(created.rows[0].id as string);
 
     return res.status(201).json({
       success: true,

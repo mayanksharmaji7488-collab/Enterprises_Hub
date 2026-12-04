@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 
 import {
   createInventoryItem,
@@ -22,15 +23,8 @@ import {
   updateSupplier,
 } from "../models/inventoryModel";
 
-const isValidId = (value: string | string[]) => {
-  if (Array.isArray(value)) {
-    return false;
-  }
-
-  const id = Number(value);
-
-  return Number.isInteger(id) && id > 0;
-};
+const isValidId = (value: string | string[]): value is string =>
+  isValidObjectId(value);
 
 const normalizeNullableString = (
   value: unknown
@@ -101,10 +95,13 @@ const getSupplierInput = (
 const getInventoryItemInput = (
   body: Record<string, unknown>
 ): { input?: InventoryItemInput; message?: string } => {
-  const productServiceId = Number(body.product_service_id);
+  const productServiceId =
+    typeof body.product_service_id === "string"
+      ? body.product_service_id.trim()
+      : "";
   const reorderLevel = Number(body.reorder_level ?? 0);
 
-  if (!Number.isInteger(productServiceId) || productServiceId <= 0) {
+  if (!isValidObjectId(productServiceId)) {
     return { message: "A valid product is required." };
   }
 
@@ -123,25 +120,27 @@ const getInventoryItemInput = (
 const getMovementInput = (
   body: Record<string, unknown>
 ): { input?: StockMovementInput; message?: string } => {
-  const inventoryItemId = Number(body.inventory_item_id);
+  const inventoryItemId =
+    typeof body.inventory_item_id === "string"
+      ? body.inventory_item_id.trim()
+      : "";
   const supplierValue = body.supplier_id;
   const supplierId =
     supplierValue === undefined ||
     supplierValue === null ||
     supplierValue === ""
       ? null
-      : Number(supplierValue);
+      : typeof supplierValue === "string"
+        ? supplierValue.trim()
+        : "";
   const quantityChange = Number(body.quantity_change);
 
-  if (!Number.isInteger(inventoryItemId) || inventoryItemId <= 0) {
+  if (!isValidObjectId(inventoryItemId)) {
     return { message: "A valid inventory item is required." };
   }
 
-  if (
-    supplierId !== null &&
-    (!Number.isInteger(supplierId) || supplierId <= 0)
-  ) {
-    return { message: "Supplier ID must be a positive integer." };
+  if (supplierId !== null && !isValidObjectId(supplierId)) {
+    return { message: "Supplier ID must be a valid ID." };
   }
 
   if (!isMovementType(body.movement_type)) {
@@ -180,14 +179,14 @@ const getMovementInput = (
 };
 
 const handleDatabaseError = (error: any, res: Response) => {
-  if (error?.code === "23505") {
+  if (isDuplicateKeyError(error) || error?.code === "23505") {
     return res.status(409).json({
       success: false,
       message: "This record already exists or uses a duplicate code.",
     });
   }
 
-  if (error?.code === "23503") {
+  if (error?.code === "FOREIGN_KEY_VIOLATION" || error?.code === "23503") {
     return res.status(400).json({
       success: false,
       message: "This record is still referenced by inventory data.",
@@ -298,7 +297,7 @@ export const updateItem = async (req: Request, res: Response) => {
 
   try {
     const result = await updateInventoryItem(
-      Number(req.params.id),
+      req.params.id,
       reorderLevel
     );
 
@@ -330,7 +329,7 @@ export const getItem = async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await getInventoryItemById(Number(req.params.id));
+    const result = await getInventoryItemById(req.params.id);
 
     if (result.rows.length === 0) {
       return res.status(404).json({
@@ -357,7 +356,7 @@ export const removeItem = async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await deleteInventoryItem(Number(req.params.id));
+    const result = await deleteInventoryItem(req.params.id);
 
     if (result.rows.length === 0) {
       return res.status(404).json({
@@ -394,7 +393,7 @@ export const getSupplier = async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await getSupplierById(Number(req.params.id));
+    const result = await getSupplierById(req.params.id);
 
     if (result.rows.length === 0) {
       return res.status(404).json({
@@ -447,7 +446,7 @@ export const updateSupplierRecord = async (req: Request, res: Response) => {
   }
 
   try {
-    const existing = await getSupplierById(Number(req.params.id));
+    const existing = await getSupplierById(req.params.id);
 
     if (existing.rows.length === 0) {
       return res.status(404).json({
@@ -456,7 +455,7 @@ export const updateSupplierRecord = async (req: Request, res: Response) => {
       });
     }
 
-    const result = await updateSupplier(Number(req.params.id), input);
+    const result = await updateSupplier(req.params.id, input);
 
     return res.json({
       success: true,
@@ -477,7 +476,7 @@ export const removeSupplier = async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await deleteSupplier(Number(req.params.id));
+    const result = await deleteSupplier(req.params.id);
 
     if (result.rows.length === 0) {
       return res.status(404).json({

@@ -1,5 +1,11 @@
-import pool from "../db";
-import type { PoolClient } from "pg";
+import { ClientSession } from "mongoose";
+import { isValidObjectId, runInTransaction, toObjectId } from "../db";
+import {
+  InvoiceModel,
+  PaymentModel,
+  serializeDoc,
+  serializeId,
+} from "../schemas";
 
 export type PaymentMethod =
   | "Cash"
@@ -10,7 +16,7 @@ export type PaymentMethod =
   | "Other";
 
 export interface PaymentInput {
-  invoice_id: number;
+  invoice_id: string;
   payment_date: string;
   amount: number;
   payment_method: PaymentMethod;
@@ -18,49 +24,37 @@ export interface PaymentInput {
   notes: string | null;
 }
 
-const paymentColumns = `
-  id,
-  invoice_id,
-  payment_date,
-  amount,
-  payment_method,
-  reference_number,
-  notes,
-  created_at,
-  updated_at
-`;
+const serializePayment = (doc: Record<string, any>) => {
+  const serialized = serializeDoc(doc)!;
+  return {
+    ...serialized,
+    invoice_id: serializeId(serialized.invoice_id)!,
+  };
+};
 
 const recalculateInvoicePaymentSummary = async (
-  client: PoolClient,
-  invoiceId: number
+  session: ClientSession,
+  invoiceId: string
 ) => {
-  const invoiceResult = await client.query(
-    `SELECT id, total_amount, status
-     FROM invoices
-     WHERE id = $1
-     FOR UPDATE`,
-    [invoiceId]
-  );
+  const invoice = await InvoiceModel.findById(invoiceId)
+    .select("total_amount status")
+    .session(session)
+    .lean();
 
-  if (invoiceResult.rows.length === 0) {
+  if (!invoice) {
     const error: any = new Error("Invoice not found.");
     error.code = "INVOICE_NOT_FOUND";
     throw error;
   }
 
-  const paymentTotalResult = await client.query(
-    `SELECT COALESCE(SUM(amount), 0) AS paid_amount
-     FROM payments
-     WHERE invoice_id = $1`,
-    [invoiceId]
-  );
+  const paymentAgg = await PaymentModel.aggregate([
+    { $match: { invoice_id: toObjectId(invoiceId) } },
+    { $group: { _id: null, paid_amount: { $sum: "$amount" } } },
+  ]).session(session);
 
-  const invoice = invoiceResult.rows[0];
   const totalAmount = Number(invoice.total_amount);
-  const paidAmount = Number(
-    paymentTotalResult.rows[0].paid_amount
-  );
-  const outstandingAmount = totalAmount - paidAmount;
+  const paidAmount = Number((paymentAgg[0]?.paid_amount ?? 0).toFixed(2));
+  const outstandingAmount = Number((totalAmount - paidAmount).toFixed(2));
 
   let status = invoice.status;
 
@@ -68,91 +62,76 @@ const recalculateInvoicePaymentSummary = async (
     status = "Paid";
   } else if (paidAmount > 0) {
     status = "Partially Paid";
-  } else if (
-    status === "Paid" ||
-    status === "Partially Paid"
-  ) {
+  } else if (status === "Paid" || status === "Partially Paid") {
     status = "Sent";
   }
 
-  await client.query(
-    `UPDATE invoices
-     SET
-       paid_amount = $1,
-       outstanding_amount = $2,
-       status = $3,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $4`,
-    [
-      paidAmount,
-      outstandingAmount,
+  await InvoiceModel.findByIdAndUpdate(
+    invoiceId,
+    {
+      paid_amount: paidAmount,
+      outstanding_amount: outstandingAmount,
       status,
-      invoiceId,
-    ]
+    },
+    { session }
   );
 };
 
 export const listPayments = async () => {
-  return pool.query(
-    `SELECT ${paymentColumns}
-     FROM payments
-     ORDER BY payment_date DESC, id DESC`
-  );
+  const docs = await PaymentModel.find()
+    .sort({ payment_date: -1, _id: -1 })
+    .lean();
+
+  return {
+    rows: docs.map(serializePayment),
+  };
 };
 
-export const getPaymentById = async (id: number) => {
-  return pool.query(
-    `SELECT ${paymentColumns}
-     FROM payments
-     WHERE id = $1`,
-    [id]
-  );
+export const getPaymentById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await PaymentModel.findById(id).lean();
+  return {
+    rows: doc ? [serializePayment(doc)] : [],
+  };
 };
 
-export const listPaymentsByInvoice = async (
-  invoiceId: number
-) => {
-  return pool.query(
-    `SELECT ${paymentColumns}
-     FROM payments
-     WHERE invoice_id = $1
-     ORDER BY payment_date DESC, id DESC`,
-    [invoiceId]
-  );
+export const listPaymentsByInvoice = async (invoiceId: string) => {
+  if (!isValidObjectId(invoiceId)) {
+    return { rows: [] };
+  }
+
+  const docs = await PaymentModel.find({ invoice_id: invoiceId })
+    .sort({ payment_date: -1, _id: -1 })
+    .lean();
+
+  return {
+    rows: docs.map(serializePayment),
+  };
 };
 
-export const createPayment = async (
-  payment: PaymentInput
-) => {
-  const client = await pool.connect();
+export const createPayment = async (payment: PaymentInput) => {
+  if (!isValidObjectId(payment.invoice_id)) {
+    const error: any = new Error("Invoice not found.");
+    error.code = "INVOICE_NOT_FOUND";
+    throw error;
+  }
 
-  try {
-    await client.query("BEGIN");
+  return runInTransaction(async (session) => {
+    const invoice = await InvoiceModel.findById(payment.invoice_id)
+      .select("total_amount paid_amount outstanding_amount status")
+      .session(session)
+      .lean();
 
-    const invoiceResult = await client.query(
-      `SELECT
-         id,
-         total_amount,
-         paid_amount,
-         outstanding_amount,
-         status
-       FROM invoices
-       WHERE id = $1
-       FOR UPDATE`,
-      [payment.invoice_id]
-    );
-
-    if (invoiceResult.rows.length === 0) {
+    if (!invoice) {
       const error: any = new Error("Invoice not found.");
       error.code = "INVOICE_NOT_FOUND";
       throw error;
     }
 
-    const invoice = invoiceResult.rows[0];
-
-    const outstandingAmount = Number(
-      invoice.outstanding_amount
-    );
+    const outstandingAmount = Number(invoice.outstanding_amount);
 
     if (payment.amount > outstandingAmount) {
       const error: any = new Error(
@@ -162,85 +141,55 @@ export const createPayment = async (
       throw error;
     }
 
-    const paymentResult = await client.query(
-      `INSERT INTO payments (
-        invoice_id,
-        payment_date,
-        amount,
-        payment_method,
-        reference_number,
-        notes
-      )
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING ${paymentColumns}`,
+    const [created] = await PaymentModel.create(
       [
-        payment.invoice_id,
-        payment.payment_date,
-        payment.amount,
-        payment.payment_method,
-        payment.reference_number,
-        payment.notes,
-      ]
+        {
+          invoice_id: toObjectId(payment.invoice_id),
+          payment_date: payment.payment_date,
+          amount: payment.amount,
+          payment_method: payment.payment_method,
+          reference_number: payment.reference_number,
+          notes: payment.notes,
+        },
+      ],
+      { session }
     );
 
-    await recalculateInvoicePaymentSummary(
-      client,
-      payment.invoice_id
-    );
+    await recalculateInvoicePaymentSummary(session, payment.invoice_id);
 
-    await client.query("COMMIT");
-
-    return paymentResult;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return {
+      rows: [serializePayment(created.toJSON())],
+    };
+  });
 };
 
-export const updatePayment = async (
-  id: number,
-  payment: PaymentInput
-) => {
-  const client = await pool.connect();
+export const updatePayment = async (id: string, payment: PaymentInput) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
 
-  try {
-    await client.query("BEGIN");
+  if (!isValidObjectId(payment.invoice_id)) {
+    const error: any = new Error("Invoice not found.");
+    error.code = "INVOICE_NOT_FOUND";
+    throw error;
+  }
 
-    const existingResult = await client.query(
-      `SELECT ${paymentColumns}
-       FROM payments
-       WHERE id = $1
-       FOR UPDATE`,
-      [id]
-    );
+  return runInTransaction(async (session) => {
+    const existingPayment = await PaymentModel.findById(id)
+      .session(session)
+      .lean();
 
-    if (existingResult.rows.length === 0) {
-      await client.query("COMMIT");
-      return existingResult;
+    if (!existingPayment) {
+      return { rows: [] };
     }
 
-    const existingPayment = existingResult.rows[0];
-    const invoiceIds = [
-      ...new Set([
-        Number(existingPayment.invoice_id),
-        payment.invoice_id,
-      ]),
-    ].sort((first, second) => first - second);
+    const existingInvoiceId = String(existingPayment.invoice_id);
+    const invoiceIds = [...new Set([existingInvoiceId, payment.invoice_id])];
 
-    const invoicesResult = await client.query(
-      `SELECT id, total_amount
-       FROM invoices
-       WHERE id = ANY($1::int[])
-       ORDER BY id
-       FOR UPDATE`,
-      [invoiceIds]
-    );
-
-    const targetInvoice = invoicesResult.rows.find(
-      (invoice) => invoice.id === payment.invoice_id
-    );
+    const targetInvoice = await InvoiceModel.findById(payment.invoice_id)
+      .select("total_amount")
+      .session(session)
+      .lean();
 
     if (!targetInvoice) {
       const error: any = new Error("Invoice not found.");
@@ -248,17 +197,19 @@ export const updatePayment = async (
       throw error;
     }
 
-    const otherPaymentsResult = await client.query(
-      `SELECT COALESCE(SUM(amount), 0) AS paid_amount
-       FROM payments
-       WHERE invoice_id = $1
-         AND id <> $2`,
-      [payment.invoice_id, id]
-    );
+    const otherPaymentsAgg = await PaymentModel.aggregate([
+      {
+        $match: {
+          invoice_id: toObjectId(payment.invoice_id),
+          _id: { $ne: toObjectId(id) },
+        },
+      },
+      { $group: { _id: null, paid_amount: { $sum: "$amount" } } },
+    ]).session(session);
 
     const availableAmount =
       Number(targetInvoice.total_amount) -
-      Number(otherPaymentsResult.rows[0].paid_amount);
+      Number(otherPaymentsAgg[0]?.paid_amount ?? 0);
 
     if (payment.amount > availableAmount) {
       const error: any = new Error(
@@ -268,89 +219,54 @@ export const updatePayment = async (
       throw error;
     }
 
-    const paymentResult = await client.query(
-      `UPDATE payments
-       SET
-         invoice_id = $1,
-         payment_date = $2,
-         amount = $3,
-         payment_method = $4,
-         reference_number = $5,
-         notes = $6,
-         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $7
-       RETURNING ${paymentColumns}`,
-      [
-        payment.invoice_id,
-        payment.payment_date,
-        payment.amount,
-        payment.payment_method,
-        payment.reference_number,
-        payment.notes,
-        id,
-      ]
-    );
+    const updated = await PaymentModel.findByIdAndUpdate(
+      id,
+      {
+        invoice_id: toObjectId(payment.invoice_id),
+        payment_date: payment.payment_date,
+        amount: payment.amount,
+        payment_method: payment.payment_method,
+        reference_number: payment.reference_number,
+        notes: payment.notes,
+      },
+      { new: true, runValidators: true, session }
+    ).lean();
 
     for (const invoiceId of invoiceIds) {
-      await recalculateInvoicePaymentSummary(
-        client,
-        invoiceId
-      );
+      await recalculateInvoicePaymentSummary(session, invoiceId);
     }
 
-    await client.query("COMMIT");
-
-    return paymentResult;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return {
+      rows: updated ? [serializePayment(updated)] : [],
+    };
+  });
 };
 
-export const deletePayment = async (id: number) => {
-  const client = await pool.connect();
+export const deletePayment = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
 
-  try {
-    await client.query("BEGIN");
+  return runInTransaction(async (session) => {
+    const existing = await PaymentModel.findById(id)
+      .select("_id invoice_id")
+      .session(session)
+      .lean();
 
-    const existingResult = await client.query(
-      `SELECT id, invoice_id
-       FROM payments
-       WHERE id = $1
-       FOR UPDATE`,
-      [id]
-    );
-
-    if (existingResult.rows.length === 0) {
-      await client.query("COMMIT");
-      return existingResult;
+    if (!existing) {
+      return { rows: [] };
     }
 
-    const invoiceId = Number(
-      existingResult.rows[0].invoice_id
-    );
+    const invoiceId = String(existing.invoice_id);
 
-    const result = await client.query(
-      `DELETE FROM payments
-       WHERE id = $1
-       RETURNING id`,
-      [id]
-    );
+    const deleted = await PaymentModel.findByIdAndDelete(id, { session })
+      .select("_id")
+      .lean();
 
-    await recalculateInvoicePaymentSummary(
-      client,
-      invoiceId
-    );
+    await recalculateInvoicePaymentSummary(session, invoiceId);
 
-    await client.query("COMMIT");
-
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return {
+      rows: deleted ? [{ id: String(deleted._id) }] : [],
+    };
+  });
 };

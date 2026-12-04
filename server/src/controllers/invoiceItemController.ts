@@ -13,18 +13,18 @@ import { recalculateInvoiceTotals } from "../models/invoiceModel";
 
 import { getCustomerById } from "../models/customerModel";
 
-import pool from "../db";
-import type { PoolClient } from "pg";
+import { ClientSession } from "mongoose";
+import { isValidObjectId, runInTransaction, toObjectId } from "../db";
+import {
+  InventoryItemModel,
+  InventoryMovementModel,
+  InvoiceItemModel,
+  InvoiceModel,
+  ProductServiceModel,
+} from "../schemas";
 
-const isValidId = (value: string | string[]) => {
-  if (Array.isArray(value)) {
-    return false;
-  }
-
-  const id = Number(value);
-
-  return Number.isInteger(id) && id > 0;
-};
+const isValidId = (value: string | string[]): value is string =>
+  isValidObjectId(value);
 
 const normalizeNullableString = (
   value: unknown
@@ -39,7 +39,7 @@ const normalizeNullableString = (
 };
 
 type StockRecord = {
-  id: number;
+  id: string;
   current_stock: number;
 };
 
@@ -50,20 +50,13 @@ const transactionError = (code: string, message: string) => {
 };
 
 const getTrackedProductStock = async (
-  client: PoolClient,
-  productServiceId: number,
+  session: ClientSession,
+  productServiceId: string,
 ): Promise<StockRecord | null> => {
-  const productResult = await client.query<{
-    id: number;
-    item_type: "Product" | "Service";
-  }>(
-    `SELECT id, item_type
-     FROM products_services
-     WHERE id = $1`,
-    [productServiceId],
-  );
-
-  const product = productResult.rows[0];
+  const product = await ProductServiceModel.findById(productServiceId)
+    .select("item_type")
+    .session(session)
+    .lean();
 
   if (!product) {
     throw transactionError("PRODUCT_SERVICE_NOT_FOUND", "Product/service not found.");
@@ -75,26 +68,25 @@ const getTrackedProductStock = async (
     return null;
   }
 
-  const inventoryResult = await client.query<StockRecord>(
-    `SELECT id, current_stock
-     FROM inventory_items
-     WHERE product_service_id = $1
-     FOR UPDATE`,
-    [productServiceId],
-  );
+  const inventory = await InventoryItemModel.findOne({
+    product_service_id: productServiceId,
+  })
+    .select("current_stock")
+    .session(session)
+    .lean();
 
-  if (!inventoryResult.rows[0]) {
+  if (!inventory) {
     return null;
   }
 
   return {
-    id: inventoryResult.rows[0].id,
-    current_stock: Number(inventoryResult.rows[0].current_stock),
+    id: String(inventory._id),
+    current_stock: Number(inventory.current_stock),
   };
 };
 
 const applyInvoiceStockChange = async (
-  client: PoolClient,
+  session: ClientSession,
   inventory: StockRecord,
   quantityChange: number,
   invoiceNumber: string,
@@ -114,35 +106,29 @@ const applyInvoiceStockChange = async (
   }
 
   const movementType = quantityChange < 0 ? "Stock Out" : "Stock In";
+  const movementDate = new Date().toISOString().slice(0, 10);
 
-  await client.query(
-    `INSERT INTO inventory_movements (
-       inventory_item_id,
-       supplier_id,
-       movement_type,
-       quantity_change,
-       previous_stock,
-       new_stock,
-       movement_date,
-       reference_number,
-       notes
-     ) VALUES ($1, NULL, $2, $3, $4, $5, CURRENT_DATE, $6, $7)`,
+  await InventoryMovementModel.create(
     [
-      inventory.id,
-      movementType,
-      quantityChange,
-      inventory.current_stock,
-      newStock,
-      invoiceNumber,
-      note,
+      {
+        inventory_item_id: toObjectId(inventory.id),
+        supplier_id: null,
+        movement_type: movementType,
+        quantity_change: quantityChange,
+        previous_stock: inventory.current_stock,
+        new_stock: newStock,
+        movement_date: movementDate,
+        reference_number: invoiceNumber,
+        notes: note,
+      },
     ],
+    { session },
   );
 
-  await client.query(
-    `UPDATE inventory_items
-     SET current_stock = $1, updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2`,
-    [newStock, inventory.id],
+  await InventoryItemModel.findByIdAndUpdate(
+    inventory.id,
+    { current_stock: newStock },
+    { session },
   );
 
   inventory.current_stock = newStock;
@@ -217,7 +203,7 @@ export const getById = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const result = await getInvoiceItemById(id);
 
@@ -258,16 +244,11 @@ export const listByInvoice = async (
       });
     }
 
-    const invoiceId = Number(req.params.invoiceId);
+    const invoiceId = req.params.invoiceId;
 
-    const invoiceResult = await pool.query(
-      `SELECT id
-       FROM invoices
-       WHERE id = $1`,
-      [invoiceId]
-    );
+    const invoiceExists = await InvoiceModel.exists({ _id: invoiceId });
 
-    if (invoiceResult.rows.length === 0) {
+    if (!invoiceExists) {
       return res.status(404).json({
         success: false,
         message: "Invoice not found.",
@@ -320,10 +301,7 @@ export const create = async (
        BASIC REQUIRED VALIDATION
        ----------------------------------------------------- */
 
-    if (
-      !Number.isInteger(Number(invoice_id)) ||
-      Number(invoice_id) <= 0
-    ) {
+    if (!isValidObjectId(invoice_id)) {
       return res.status(400).json({
         success: false,
         message: "Valid invoice ID is required.",
@@ -408,19 +386,14 @@ export const create = async (
       });
     }
 
-    let productServiceId: number | null = null;
+    let productServiceId: string | null = null;
 
     if (
       product_service_id !== undefined &&
       product_service_id !== null &&
       product_service_id !== ""
     ) {
-      productServiceId = Number(product_service_id);
-
-      if (
-        !Number.isInteger(productServiceId) ||
-        productServiceId <= 0
-      ) {
+      if (!isValidObjectId(product_service_id)) {
         return res.status(400).json({
           success: false,
           message:
@@ -428,72 +401,68 @@ export const create = async (
         });
       }
 
+      productServiceId = product_service_id.trim();
     }
 
-    const client = await pool.connect();
-
     try {
-      await client.query("BEGIN");
+      const createdItem = await runInTransaction(async (session) => {
+        const invoice = await InvoiceModel.findById(invoice_id)
+          .select("invoice_number")
+          .session(session)
+          .lean();
 
-      const invoiceResult = await client.query<{ id: number; invoice_number: string }>(
-        `SELECT id, invoice_number
-         FROM invoices
-         WHERE id = $1
-         FOR UPDATE`,
-        [Number(invoice_id)],
-      );
-      const invoice = invoiceResult.rows[0];
+        if (!invoice) {
+          throw transactionError("INVOICE_NOT_FOUND", "Invoice not found.");
+        }
 
-      if (!invoice) {
-        throw transactionError("INVOICE_NOT_FOUND", "Invoice not found.");
-      }
+        const inventoryRecord = productServiceId
+          ? await getTrackedProductStock(session, productServiceId)
+          : null;
 
-      const inventoryRecord = productServiceId
-        ? await getTrackedProductStock(client, productServiceId)
-        : null;
+        if (inventoryRecord && inventoryRecord.current_stock < parsedQuantity) {
+          throw transactionError(
+            "INSUFFICIENT_STOCK",
+            "Stock-out quantity cannot exceed available inventory.",
+          );
+        }
 
-      if (inventoryRecord && inventoryRecord.current_stock < parsedQuantity) {
-        throw transactionError(
-          "INSUFFICIENT_STOCK",
-          "Stock-out quantity cannot exceed available inventory.",
+        const result = await createInvoiceItemModel(
+          {
+            invoice_id: invoice_id.trim(),
+            product_service_id: productServiceId,
+            item_name: item_name.trim(),
+            description: normalizeNullableString(description),
+            quantity: parsedQuantity,
+            unit_price: parsedUnitPrice,
+            discount_amount: parsedDiscount,
+            tax_rate: parsedTaxRate,
+            tax_amount: parsedTaxAmount,
+            line_total: parsedLineTotal,
+          },
+          session,
         );
-      }
 
-      const result = await createInvoiceItemModel({
-        invoice_id: Number(invoice_id),
-        product_service_id: productServiceId,
-        item_name: item_name.trim(),
-        description:
-          normalizeNullableString(description),
-        quantity: parsedQuantity,
-        unit_price: parsedUnitPrice,
-        discount_amount: parsedDiscount,
-        tax_rate: parsedTaxRate,
-        tax_amount: parsedTaxAmount,
-        line_total: parsedLineTotal,
-      }, client);
+        await recalculateInvoiceTotals(invoice_id.trim(), session);
 
-      await recalculateInvoiceTotals(Number(invoice_id), client);
+        if (inventoryRecord) {
+          await applyInvoiceStockChange(
+            session,
+            inventoryRecord,
+            -parsedQuantity,
+            invoice.invoice_number,
+            `Billed on Invoice ${invoice.invoice_number} (${item_name.trim()})`,
+          );
+        }
 
-      if (inventoryRecord) {
-        await applyInvoiceStockChange(
-          client,
-          inventoryRecord,
-          -parsedQuantity,
-          invoice.invoice_number,
-          `Billed on Invoice ${invoice.invoice_number} (${item_name.trim()})`,
-        );
-      }
-
-      await client.query("COMMIT");
+        return result.rows[0];
+      });
 
       return res.status(201).json({
         success: true,
         message: "Invoice item created successfully.",
-        invoice_item: result.rows[0],
+        invoice_item: createdItem,
       });
     } catch (error) {
-      await client.query("ROLLBACK");
       const handled = handleTransactionError(error, res);
 
       if (handled) {
@@ -501,8 +470,6 @@ export const create = async (
       }
 
       throw error;
-    } finally {
-      client.release();
     }
   } catch (error: any) {
     console.error(
@@ -534,7 +501,7 @@ export const update = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const {
       invoice_id,
@@ -549,10 +516,7 @@ export const update = async (
       line_total,
     } = req.body;
 
-    if (
-      !Number.isInteger(Number(invoice_id)) ||
-      Number(invoice_id) <= 0
-    ) {
+    if (!isValidObjectId(invoice_id)) {
       return res.status(400).json({
         success: false,
         message: "Valid invoice ID is required.",
@@ -637,19 +601,14 @@ export const update = async (
       });
     }
 
-    let productServiceId: number | null = null;
+    let productServiceId: string | null = null;
 
     if (
       product_service_id !== undefined &&
       product_service_id !== null &&
       product_service_id !== ""
     ) {
-      productServiceId = Number(product_service_id);
-
-      if (
-        !Number.isInteger(productServiceId) ||
-        productServiceId <= 0
-      ) {
+      if (!isValidObjectId(product_service_id)) {
         return res.status(400).json({
           success: false,
           message:
@@ -657,116 +616,104 @@ export const update = async (
         });
       }
 
+      productServiceId = product_service_id.trim();
     }
 
-    const client = await pool.connect();
-
     try {
-      await client.query("BEGIN");
+      const updatedItem = await runInTransaction(async (session) => {
+        const existing = await InvoiceItemModel.findById(id)
+          .select("invoice_id product_service_id quantity item_name")
+          .session(session)
+          .lean();
 
-      const existingResult = await client.query<{
-        invoice_id: number;
-        product_service_id: number | null;
-        quantity: string | number;
-        item_name: string;
-      }>(
-        `SELECT invoice_id, product_service_id, quantity, item_name
-         FROM invoice_items
-         WHERE id = $1
-         FOR UPDATE`,
-        [id],
-      );
-      const existing = existingResult.rows[0];
+        if (!existing) {
+          throw transactionError("INVOICE_ITEM_NOT_FOUND", "Invoice item not found.");
+        }
 
-      if (!existing) {
-        throw transactionError("INVOICE_ITEM_NOT_FOUND", "Invoice item not found.");
-      }
+        const originalInvoiceId = String(existing.invoice_id);
+        const targetInvoiceId = invoice_id.trim();
+        const invoiceIds = [...new Set([originalInvoiceId, targetInvoiceId])];
 
-      const originalInvoiceId = Number(existing.invoice_id);
-      const targetInvoiceId = Number(invoice_id);
-      const invoiceIds = [...new Set([originalInvoiceId, targetInvoiceId])].sort(
-        (first, second) => first - second,
-      );
-      const invoiceResult = await client.query<{
-        id: number;
-        invoice_number: string;
-      }>(
-        `SELECT id, invoice_number
-         FROM invoices
-         WHERE id = ANY($1::int[])
-         ORDER BY id
-         FOR UPDATE`,
-        [invoiceIds],
-      );
-      const invoices = new Map(
-        invoiceResult.rows.map((invoice) => [Number(invoice.id), invoice]),
-      );
-      const originalInvoice = invoices.get(originalInvoiceId);
-      const targetInvoice = invoices.get(targetInvoiceId);
-
-      if (!originalInvoice || !targetInvoice) {
-        throw transactionError("INVOICE_NOT_FOUND", "Invoice not found.");
-      }
-
-      const oldInventory = existing.product_service_id
-        ? await getTrackedProductStock(client, Number(existing.product_service_id))
-        : null;
-      const newInventory =
-        productServiceId && productServiceId === Number(existing.product_service_id)
-          ? oldInventory
-          : productServiceId
-            ? await getTrackedProductStock(client, productServiceId)
-            : null;
-
-      const result = await updateInvoiceItemModel(id, {
-        invoice_id: Number(invoice_id),
-        product_service_id: productServiceId,
-        item_name: item_name.trim(),
-        description:
-          normalizeNullableString(description),
-        quantity: parsedQuantity,
-        unit_price: parsedUnitPrice,
-        discount_amount: parsedDiscount,
-        tax_rate: parsedTaxRate,
-        tax_amount: parsedTaxAmount,
-        line_total: parsedLineTotal,
-      }, client);
-
-      if (oldInventory) {
-        await applyInvoiceStockChange(
-          client,
-          oldInventory,
-          Number(existing.quantity),
-          originalInvoice.invoice_number,
-          `Restocked from updated Invoice ${originalInvoice.invoice_number} item (${existing.item_name})`,
+        const invoiceDocs = await InvoiceModel.find({ _id: { $in: invoiceIds } })
+          .select("invoice_number")
+          .session(session)
+          .lean();
+        const invoices = new Map(
+          invoiceDocs.map((inv) => [String(inv._id), inv]),
         );
-      }
+        const originalInvoice = invoices.get(originalInvoiceId);
+        const targetInvoice = invoices.get(targetInvoiceId);
 
-      if (newInventory) {
-        await applyInvoiceStockChange(
-          client,
-          newInventory,
-          -parsedQuantity,
-          targetInvoice.invoice_number,
-          `Billed on updated Invoice ${targetInvoice.invoice_number} (${item_name.trim()})`,
+        if (!originalInvoice || !targetInvoice) {
+          throw transactionError("INVOICE_NOT_FOUND", "Invoice not found.");
+        }
+
+        const existingProductServiceId = existing.product_service_id
+          ? String(existing.product_service_id)
+          : null;
+
+        const oldInventory = existingProductServiceId
+          ? await getTrackedProductStock(session, existingProductServiceId)
+          : null;
+        const newInventory =
+          productServiceId && productServiceId === existingProductServiceId
+            ? oldInventory
+            : productServiceId
+              ? await getTrackedProductStock(session, productServiceId)
+              : null;
+
+        const result = await updateInvoiceItemModel(
+          id,
+          {
+            invoice_id: targetInvoiceId,
+            product_service_id: productServiceId,
+            item_name: item_name.trim(),
+            description: normalizeNullableString(description),
+            quantity: parsedQuantity,
+            unit_price: parsedUnitPrice,
+            discount_amount: parsedDiscount,
+            tax_rate: parsedTaxRate,
+            tax_amount: parsedTaxAmount,
+            line_total: parsedLineTotal,
+          },
+          session,
         );
-      }
 
-      await recalculateInvoiceTotals(originalInvoiceId, client);
+        if (oldInventory) {
+          await applyInvoiceStockChange(
+            session,
+            oldInventory,
+            Number(existing.quantity),
+            originalInvoice.invoice_number,
+            `Restocked from updated Invoice ${originalInvoice.invoice_number} item (${existing.item_name})`,
+          );
+        }
 
-      if (targetInvoiceId !== originalInvoiceId) {
-        await recalculateInvoiceTotals(targetInvoiceId, client);
-      }
+        if (newInventory) {
+          await applyInvoiceStockChange(
+            session,
+            newInventory,
+            -parsedQuantity,
+            targetInvoice.invoice_number,
+            `Billed on updated Invoice ${targetInvoice.invoice_number} (${item_name.trim()})`,
+          );
+        }
 
-      await client.query("COMMIT");
+        await recalculateInvoiceTotals(originalInvoiceId, session);
+
+        if (targetInvoiceId !== originalInvoiceId) {
+          await recalculateInvoiceTotals(targetInvoiceId, session);
+        }
+
+        return result.rows[0];
+      });
 
       return res.json({
         success: true,
         message: "Invoice item updated successfully.",
-        invoice_item: result.rows[0],
+        invoice_item: updatedItem,
       });
     } catch (error) {
-      await client.query("ROLLBACK");
       const handled = handleTransactionError(error, res);
 
       if (handled) {
@@ -774,8 +721,6 @@ export const update = async (
       }
 
       throw error;
-    } finally {
-      client.release();
     }
   } catch (error) {
     console.error(
@@ -807,76 +752,59 @@ export const remove = async (
       });
     }
 
-    const id = Number(req.params.id);
-
-    const client = await pool.connect();
+    const id = req.params.id;
 
     try {
-      await client.query("BEGIN");
+      await runInTransaction(async (session) => {
+        const existingItem = await InvoiceItemModel.findById(id)
+          .select("invoice_id product_service_id quantity item_name")
+          .session(session)
+          .lean();
 
-      const existingResult = await client.query<{
-        invoice_id: number;
-        product_service_id: number | null;
-        quantity: string | number;
-        item_name: string;
-      }>(
-        `SELECT invoice_id, product_service_id, quantity, item_name
-         FROM invoice_items
-         WHERE id = $1
-         FOR UPDATE`,
-        [id],
-      );
-      const existingItem = existingResult.rows[0];
+        if (!existingItem) {
+          throw transactionError("INVOICE_ITEM_NOT_FOUND", "Invoice item not found.");
+        }
 
-      if (!existingItem) {
-        throw transactionError("INVOICE_ITEM_NOT_FOUND", "Invoice item not found.");
-      }
+        const invoiceId = String(existingItem.invoice_id);
+        const invoice = await InvoiceModel.findById(invoiceId)
+          .select("invoice_number")
+          .session(session)
+          .lean();
 
-      const invoiceId = Number(existingItem.invoice_id);
-      const invoiceResult = await client.query<{ invoice_number: string }>(
-        `SELECT invoice_number
-         FROM invoices
-         WHERE id = $1
-         FOR UPDATE`,
-        [invoiceId],
-      );
-      const invoice = invoiceResult.rows[0];
+        if (!invoice) {
+          throw transactionError("INVOICE_NOT_FOUND", "Invoice not found.");
+        }
 
-      if (!invoice) {
-        throw transactionError("INVOICE_NOT_FOUND", "Invoice not found.");
-      }
+        const inventoryRecord = existingItem.product_service_id
+          ? await getTrackedProductStock(
+              session,
+              String(existingItem.product_service_id),
+            )
+          : null;
+        const result = await deleteInvoiceItemModel(id, session);
 
-      const inventoryRecord = existingItem.product_service_id
-        ? await getTrackedProductStock(
-            client,
-            Number(existingItem.product_service_id),
-          )
-        : null;
-      const result = await deleteInvoiceItemModel(id, client);
+        if (result.rows.length === 0) {
+          throw transactionError("INVOICE_ITEM_NOT_FOUND", "Invoice item not found.");
+        }
 
-      if (result.rows.length === 0) {
-        throw transactionError("INVOICE_ITEM_NOT_FOUND", "Invoice item not found.");
-      }
+        if (inventoryRecord) {
+          await applyInvoiceStockChange(
+            session,
+            inventoryRecord,
+            Number(existingItem.quantity),
+            invoice.invoice_number,
+            `Restocked from deleted Invoice ${invoice.invoice_number} item (${existingItem.item_name})`,
+          );
+        }
 
-      if (inventoryRecord) {
-        await applyInvoiceStockChange(
-          client,
-          inventoryRecord,
-          Number(existingItem.quantity),
-          invoice.invoice_number,
-          `Restocked from deleted Invoice ${invoice.invoice_number} item (${existingItem.item_name})`,
-        );
-      }
-
-      await recalculateInvoiceTotals(invoiceId, client);
-      await client.query("COMMIT");
+        await recalculateInvoiceTotals(invoiceId, session);
+      });
 
       return res.json({
         success: true,
         message: "Invoice item deleted successfully.",
       });
     } catch (error) {
-      await client.query("ROLLBACK");
       const handled = handleTransactionError(error, res);
 
       if (handled) {
@@ -884,8 +812,6 @@ export const remove = async (
       }
 
       throw error;
-    } finally {
-      client.release();
     }
   } catch (error) {
     console.error(

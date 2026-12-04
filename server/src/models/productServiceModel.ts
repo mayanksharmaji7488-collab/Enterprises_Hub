@@ -1,4 +1,11 @@
-import pool from "../db";
+import { isValidObjectId } from "../db";
+import {
+  CounterModel,
+  InventoryItemModel,
+  InvoiceItemModel,
+  ProductServiceModel,
+  serializeDoc,
+} from "../schemas";
 
 export type ProductServiceType = "Product" | "Service";
 export type ProductServiceStatus = "Active" | "Inactive";
@@ -14,150 +21,118 @@ export interface ProductServiceInput {
   status: ProductServiceStatus;
 }
 
-export type ProductServiceCreateInput = Omit<
-  ProductServiceInput,
-  "item_code"
->;
-
-const productServiceColumns = `
-  id,
-  item_code,
-  name,
-  description,
-  item_type,
-  unit,
-  unit_price,
-  tax_rate,
-  status,
-  created_at,
-  updated_at
-`;
+export type ProductServiceCreateInput = Omit<ProductServiceInput, "item_code">;
 
 export const listProductServices = async () => {
-  return pool.query(
-    `SELECT ${productServiceColumns}
-     FROM products_services
-     ORDER BY created_at DESC, id DESC`
-  );
+  const docs = await ProductServiceModel.find()
+    .sort({ created_at: -1, _id: -1 })
+    .lean();
+
+  return {
+    rows: docs.map((doc) => serializeDoc(doc)!),
+  };
 };
 
-export const getProductServiceById = async (id: number) => {
-  return pool.query(
-    `SELECT ${productServiceColumns}
-     FROM products_services
-     WHERE id = $1`,
-    [id]
-  );
+export const getProductServiceById = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const doc = await ProductServiceModel.findById(id).lean();
+  return {
+    rows: doc ? [serializeDoc(doc)!] : [],
+  };
 };
 
-/**
- * Generate codes on the server so users cannot choose duplicate codes.
- * Products use PROD-001, PROD-002, ...; services use SERV-001, SERV-002, ...
- * A transaction-level advisory lock prevents concurrent creates of the
- * same item type from generating the same next code.
- */
 export const createProductService = async (
   productService: ProductServiceCreateInput
 ) => {
-  const client = await pool.connect();
-
   const prefix = productService.item_type === "Product" ? "PROD" : "SERV";
-  const lockKey = productService.item_type === "Product" ? 1 : 2;
-  const codePattern = `^${prefix}-([0-9]+)$`;
+  const counterKey =
+    productService.item_type === "Product" ? "product_code" : "service_code";
 
-  try {
-    await client.query("BEGIN");
+  const counter = await CounterModel.findOneAndUpdate(
+    { _id: counterKey },
+    { $inc: { seq: 1 } },
+    { upsert: true, new: true }
+  );
 
-    await client.query(
-      "SELECT pg_advisory_xact_lock($1, $2)",
-      [73125, lockKey]
-    );
+  const itemCode = `${prefix}-${String(counter.seq).padStart(3, "0")}`;
 
-    const sequenceResult = await client.query<{ max_code: number | string }>(
-      `SELECT COALESCE(
-         MAX(SUBSTRING(item_code FROM $1)::INTEGER),
-         0
-       ) AS max_code
-       FROM products_services
-       WHERE item_code ~ $2`,
-      [codePattern, codePattern]
-    );
+  const created = await ProductServiceModel.create({
+    item_code: itemCode,
+    name: productService.name,
+    description: productService.description,
+    item_type: productService.item_type,
+    unit: productService.unit,
+    unit_price: productService.unit_price,
+    tax_rate: productService.tax_rate,
+    status: productService.status,
+  });
 
-    const nextNumber = Number(sequenceResult.rows[0]?.max_code ?? 0) + 1;
-    const itemCode = `${prefix}-${String(nextNumber).padStart(3, "0")}`;
-
-    const result = await client.query(
-      `INSERT INTO products_services (
-        item_code,
-        name,
-        description,
-        item_type,
-        unit,
-        unit_price,
-        tax_rate,
-        status
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      RETURNING ${productServiceColumns}`,
-      [
-        itemCode,
-        productService.name,
-        productService.description,
-        productService.item_type,
-        productService.unit,
-        productService.unit_price,
-        productService.tax_rate,
-        productService.status,
-      ]
-    );
-
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  return {
+    rows: [serializeDoc(created)!],
+  };
 };
 
 export const updateProductService = async (
-  id: number,
+  id: string,
   productService: ProductServiceInput
 ) => {
-  return pool.query(
-    `UPDATE products_services
-     SET
-       item_code = $1,
-       name = $2,
-       description = $3,
-       item_type = $4,
-       unit = $5,
-       unit_price = $6,
-       tax_rate = $7,
-       status = $8,
-       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $9
-     RETURNING ${productServiceColumns}`,
-    [
-      productService.item_code,
-      productService.name,
-      productService.description,
-      productService.item_type,
-      productService.unit,
-      productService.unit_price,
-      productService.tax_rate,
-      productService.status,
-      id,
-    ]
-  );
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const updated = await ProductServiceModel.findByIdAndUpdate(
+    id,
+    {
+      item_code: productService.item_code,
+      name: productService.name,
+      description: productService.description,
+      item_type: productService.item_type,
+      unit: productService.unit,
+      unit_price: productService.unit_price,
+      tax_rate: productService.tax_rate,
+      status: productService.status,
+    },
+    { new: true, runValidators: true }
+  ).lean();
+
+  return {
+    rows: updated ? [serializeDoc(updated)!] : [],
+  };
 };
 
-export const deleteProductService = async (id: number) => {
-  return pool.query(
-    `DELETE FROM products_services
-     WHERE id = $1
-     RETURNING id`,
-    [id]
+export const deleteProductService = async (id: string) => {
+  if (!isValidObjectId(id)) {
+    return { rows: [] };
+  }
+
+  const hasInventoryItem = await InventoryItemModel.exists({
+    product_service_id: id,
+  });
+  if (hasInventoryItem) {
+    const error = new Error(
+      "Cannot delete product/service referenced by inventory."
+    ) as Error & { code: string };
+    error.code = "FOREIGN_KEY_VIOLATION";
+    throw error;
+  }
+
+  const deleted = await ProductServiceModel.findByIdAndDelete(id)
+    .select("_id")
+    .lean();
+
+  if (!deleted) {
+    return { rows: [] };
+  }
+
+  await InvoiceItemModel.updateMany(
+    { product_service_id: id },
+    { $set: { product_service_id: null } }
   );
+
+  return {
+    rows: [{ id: String(deleted._id) }],
+  };
 };

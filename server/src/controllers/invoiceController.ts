@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { isDuplicateKeyError, isValidObjectId } from "../db";
 
 import {
   createInvoice as createInvoiceModel,
@@ -9,15 +10,8 @@ import {
   InvoiceStatus,
 } from "../models/invoiceModel";
 
-const isValidId = (value: string | string[]) => {
-  if (Array.isArray(value)) {
-    return false;
-  }
-
-  const id = Number(value);
-
-  return Number.isInteger(id) && id > 0;
-};
+const isValidId = (value: string | string[]): value is string =>
+  isValidObjectId(value);
 
 const isValidStatus = (
   value: unknown
@@ -118,7 +112,7 @@ export const getById = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const result = await getInvoiceById(id);
 
@@ -166,24 +160,14 @@ export const create = async (
       notes,
     } = req.body;
 
-    if (!isValidNumber(customer_id)) {
+    if (!isValidObjectId(customer_id)) {
       return res.status(400).json({
         success: false,
         message: "Valid customer ID is required.",
       });
     }
 
-    const customerId = Number(customer_id);
-
-    if (
-      !Number.isInteger(customerId) ||
-      customerId <= 0
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid customer ID is required.",
-      });
-    }
+    const customerId = customer_id.trim();
 
     if (!isValidDate(invoice_date)) {
       return res.status(400).json({
@@ -311,14 +295,14 @@ export const create = async (
   } catch (error: any) {
     console.error("Create invoice error:", error);
 
-    if (error?.code === "23505") {
+    if (isDuplicateKeyError(error)) {
       return res.status(409).json({
         success: false,
         message: "Invoice number already exists.",
       });
     }
 
-    if (error?.code === "23503") {
+    if (error?.code === "FOREIGN_KEY_VIOLATION" || error?.code === "23503") {
       return res.status(400).json({
         success: false,
         message: "Customer not found.",
@@ -355,7 +339,7 @@ export const update = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const existing = await getInvoiceById(id);
 
@@ -391,24 +375,14 @@ export const update = async (
       });
     }
 
-    if (!isValidNumber(customer_id)) {
+    if (!isValidObjectId(customer_id)) {
       return res.status(400).json({
         success: false,
         message: "Valid customer ID is required.",
       });
     }
 
-    const customerId = Number(customer_id);
-
-    if (
-      !Number.isInteger(customerId) ||
-      customerId <= 0
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid customer ID is required.",
-      });
-    }
+    const customerId = customer_id.trim();
 
     if (!isValidDate(invoice_date)) {
       return res.status(400).json({
@@ -537,14 +511,14 @@ export const update = async (
   } catch (error: any) {
     console.error("Update invoice error:", error);
 
-    if (error?.code === "23505") {
+    if (isDuplicateKeyError(error)) {
       return res.status(409).json({
         success: false,
         message: "Invoice number already exists.",
       });
     }
 
-    if (error?.code === "23503") {
+    if (error?.code === "FOREIGN_KEY_VIOLATION" || error?.code === "23503") {
       return res.status(400).json({
         success: false,
         message: "Customer not found.",
@@ -581,7 +555,7 @@ export const remove = async (
       });
     }
 
-    const id = Number(req.params.id);
+    const id = req.params.id;
 
     const result = await deleteInvoiceModel(id);
 
