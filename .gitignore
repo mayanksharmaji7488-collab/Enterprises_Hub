@@ -7,6 +7,9 @@ node_modules
 # Dependencies
 node_modules/
 
+# Runtime logs
+*.log
+
 # Build files
 dist/
 build/

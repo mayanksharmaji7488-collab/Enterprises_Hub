@@ -1,7 +1,0 @@
-
-> server@1.0.0 start
-> node dist/server.js
-
-◇ injected env (7) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
-◇ injected env (0) from .env // tip: ⌘ enable debugging { debug: true }
-EnterpriseHub API running on http://localhost:5000
